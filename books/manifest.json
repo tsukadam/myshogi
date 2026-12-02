@@ -1,0 +1,106 @@
+{
+  "generated_at": "2026-03-02",
+  "engine": {
+    "name": "YaneuraOu NNUE 7.63",
+    "path": "D:\\Apps\\Shogi\\Hao\\YaneuraOu_NNUE-tournament-clang++-avx2.exe",
+    "book_dir": "D:\\Apps\\Shogi\\Hao\\book",
+    "book_file_option": "user_book1.db",
+    "notes": "BookFile は固定コンボのみ。FlippedBook は 7.63 に存在しない。"
+  },
+  "sources": [
+    {
+      "id": "yaneura-petabook-20250505c",
+      "title": "やねうら王ペタバイト級定跡 (new_petabook_20250505c)",
+      "path": "C:\\Project\\Shogi\\books\\yaneura-petabook-20250505c\\user_book1.db",
+      "engine_link_path": "D:\\Apps\\Shogi\\Hao\\book\\user_book1.db",
+      "format": "YaneuraOu #YANEURAOU-DB2016 text (.db)",
+      "year": 2025,
+      "license": "MIT（GitHub リリース表記）",
+      "source_url": "https://github.com/yaneurao/YaneuraOu/releases",
+      "role": "engine-book",
+      "covers": ["戦型名なし（広域・WCSC35向け）"],
+      "sfen_count": 2252118,
+      "notes": "WCSC35 2025。約493MB。C:→D: ハードリンク不可のためエンジン側へコピー。ShogiGUI では BookOnTheFly=true。",
+      "engine_763_can_read_directly": true
+    },
+    {
+      "id": "yaneura-standard-2017",
+      "title": "やねうら王 standard_book",
+      "path": "C:\\Project\\Shogi\\books\\yaneura-standard-2017\\standard_book.db",
+      "format": "YaneuraOu #YANEURAOU-DB2016 text (.db)",
+      "year": 2017,
+      "license": "公開リリースに明記なし",
+      "source_url": "https://github.com/yaneurao/YaneuraOu",
+      "role": "engine-book",
+      "covers": ["戦型名なし"],
+      "sfen_count": 130182,
+      "notes": "BookFile=standard_book.db として 7.63 が直接読める。現状エンジン book フォルダには未配置。",
+      "engine_763_can_read_directly": true
+    },
+    {
+      "id": "yaneura-book1-2016",
+      "title": "やねうら大定跡 (yaneura_book1 V101)",
+      "path": "C:\\Project\\Shogi\\books\\yaneura-book1-2016\\yaneura_book1.db",
+      "format": "YaneuraOu #YANEURAOU-DB2016 text (.db)",
+      "year": 2016,
+      "license": "公開リリースに明記なし",
+      "source_url": "https://github.com/yaneurao/YaneuraOu",
+      "role": "engine-book",
+      "covers": ["戦型名なし"],
+      "sfen_count": 428244,
+      "notes": "BookFile=yaneura_book1.db として読める。現状エンジン book フォルダには未配置。",
+      "engine_763_can_read_directly": true
+    },
+    {
+      "id": "yaneura-book3-2016",
+      "title": "真やねうら王定跡 (yaneura_book3)",
+      "path": "C:\\Project\\Shogi\\books\\yaneura-book3-2016\\yaneura_book3.db",
+      "format": "YaneuraOu #YANEURAOU-DB2016 text (.db)",
+      "year": 2016,
+      "license": "公開リリースに明記なし",
+      "source_url": "https://github.com/yaneurao/YaneuraOu",
+      "role": "engine-book",
+      "covers": ["戦型名なし"],
+      "sfen_count": 63595,
+      "notes": "BookFile=yaneura_book3.db として読める。現状エンジン book フォルダには未配置。",
+      "engine_763_can_read_directly": true
+    },
+    {
+      "id": "gikou2-2017",
+      "title": "技巧2 v2.0.2 定跡 (まふ定跡 ver11 同梱)",
+      "path": "C:\\Project\\Shogi\\books\\gikou2-2017",
+      "format": "Gikou binary book.bin / 戦型別 .bin（YaneuraOu .db ではない）",
+      "year": 2017,
+      "license": "GPL v3（Copying.txt）。Readme: 「定跡データの著作権はまふ氏にありますが、まふ氏がGPLライセンスで公開してくださったので、技巧本体に同梱させていただきました。」デフォルト定跡はまふ定跡 ver11。",
+      "source_url": "https://github.com/gikou-official/Gikou/releases",
+      "role": "engine-book",
+      "covers": [
+        "全戦型",
+        "矢倉",
+        "相掛かり",
+        "横歩取り",
+        "角換わり",
+        "四間飛車",
+        "中飛車",
+        "三間飛車",
+        "向飛車",
+        "その他の戦型（相振り飛車・陽動振飛車等）"
+      ],
+      "notes": "book.bin と 戦型別定跡ファイル/*.bin、Copying.txt、Readme.md.txt、gikou_ja.txt のみ展開。params.bin / probability.bin / progress.bin は未展開。YaneuraOu 7.63 の BookFile に book.bin はあるが、Gikou 形式であり本セットアップではエンジンへ未配線。",
+      "engine_763_can_read_directly": false
+    },
+    {
+      "id": "shogidb2-joseki",
+      "title": "shogidb2 joseki（Markdown記事）",
+      "path": "C:\\Project\\Shogi\\books\\shogidb2-joseki",
+      "format": "Markdown articles（エンジン定跡ではない）",
+      "year": null,
+      "license": "LICENSE ファイルなし（リポジトリ内に未発見）",
+      "source_url": "https://github.com/shogidb2/joseki",
+      "role": "article-index",
+      "covers": ["向かい飛車", "奇襲戦法", "横歩取り", "相掛かり", "矢倉戦法", "角換わり"],
+      "notes": "記事インデックス。エンジン BookFile では使えない。記事本文は別ファイルへコピーしていない。",
+      "engine_763_can_read_directly": false
+    }
+  ]
+}

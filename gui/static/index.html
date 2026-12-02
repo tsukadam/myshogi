@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>対局</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>対局</h1>
+    <p id="status">読み込み中</p>
+  </header>
+  <main>
+    <section class="table">
+      <div class="hand" id="hand-gote" aria-label="後手の持駒"></div>
+      <div class="board-wrap">
+        <div class="file-labels" id="file-labels"></div>
+        <div class="board-row">
+          <div class="board" id="board"></div>
+          <div class="rank-labels" id="rank-labels"></div>
+        </div>
+      </div>
+      <div class="hand" id="hand-sente" aria-label="先手の持駒"></div>
+    </section>
+    <aside class="record">
+      <h2>棋譜</h2>
+      <ol id="moves"></ol>
+      <div class="actions">
+        <button type="button" id="undo">待った</button>
+        <button type="button" id="new">最初から</button>
+      </div>
+      <p class="who">先手はあなた。後手は盤が合法手から無作為に返す。評価値でも定跡でもない。</p>
+    </aside>
+  </main>
+  <div id="promo" class="promo" hidden>
+    <div class="promo-card">
+      <p>成りますか</p>
+      <button type="button" id="promo-yes">成る</button>
+      <button type="button" id="promo-no">不成</button>
+    </div>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

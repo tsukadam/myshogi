@@ -1,0 +1,10 @@
+# 定跡の実体は再配布しない。何を置いているかは books/manifest.json だけ残す。
+books/*
+!books/manifest.json
+
+# 対局中の局面
+gui/session.json
+
+__pycache__/
+*.py[cod]
+.venv/

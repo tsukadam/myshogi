@@ -1,0 +1,223 @@
+:root {
+  color-scheme: dark;
+  --ink: #f6f1e7;
+  --muted: #cbbba6;
+  --bg: #24180f;
+  --panel: #3a2818;
+  --wood: #e7c27a;
+  --wood-edge: #6a3d1c;
+  --line: rgba(74, 42, 16, 0.45);
+  --sente: #1c140e;
+  --gote: #9d1c22;
+  --tile: #f4e4c4;
+  --last: #f0d56a;
+  --select: #f6b23a;
+  --target: #7dbe74;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", "Yu Gothic", serif;
+}
+
+header {
+  padding: 16px 24px 0;
+}
+
+h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+#status {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+main {
+  display: flex;
+  gap: 28px;
+  align-items: flex-start;
+  padding: 16px 24px 32px;
+}
+
+.table {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hand {
+  min-height: 52px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.hand-label {
+  width: 7em;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.hand-piece, .square {
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.hand-piece {
+  background: var(--tile);
+  color: var(--sente);
+  border-radius: 6px;
+  min-width: 46px;
+  height: 42px;
+  padding: 0 8px;
+}
+
+.hand-piece.gote { color: var(--gote); }
+.hand-piece.selected { outline: 3px solid var(--select); }
+
+.board-wrap {
+  background: var(--panel);
+  padding: 10px 10px 12px;
+  border-radius: 8px;
+}
+
+.file-labels, .board {
+  display: grid;
+  grid-template-columns: repeat(9, 58px);
+}
+
+.file-labels {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  margin-bottom: 4px;
+}
+
+.board-row {
+  display: flex;
+  gap: 6px;
+}
+
+.rank-labels {
+  display: grid;
+  grid-template-rows: repeat(9, 64px);
+  color: var(--muted);
+  font-size: 13px;
+  align-items: center;
+}
+
+.board {
+  grid-template-rows: repeat(9, 64px);
+  background: var(--wood);
+  border: 8px solid var(--wood-edge);
+}
+
+.square {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--sente);
+  font-size: 30px;
+  font-weight: 700;
+  position: relative;
+}
+
+.square.gote { color: var(--gote); }
+.square.last { background: var(--last); }
+.square.selected { background: var(--select); }
+.square.target { background: var(--target); }
+.square.target::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: rgba(20, 60, 20, 0.45);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.square.target.has-piece::after { display: none; }
+.square .glyph.gote { display: inline-block; transform: rotate(180deg); }
+
+.record {
+  width: 240px;
+  background: var(--panel);
+  border-radius: 8px;
+  padding: 12px 14px 16px;
+}
+
+.record h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+#moves {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 520px;
+  overflow: auto;
+}
+
+#moves li {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 15px;
+}
+
+#moves .n { width: 2em; color: var(--muted); }
+#moves .tag { margin-left: auto; color: var(--muted); font-size: 12px; }
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.actions button, .promo-card button {
+  font: inherit;
+  background: #5a3b22;
+  color: var(--ink);
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.who {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.promo {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: grid;
+  place-items: center;
+}
+
+.promo[hidden] { display: none; }
+
+.promo-card {
+  background: var(--panel);
+  padding: 18px;
+  border-radius: 10px;
+  display: grid;
+  gap: 10px;
+  min-width: 180px;
+}
+
+.promo-card p { margin: 0; }
