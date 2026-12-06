@@ -1,1 +1,3 @@
+# 盤の実行に必要な Python パッケージ。
+# gui で python -m pip install -r requirements.txt
 python-shogi==1.1.1

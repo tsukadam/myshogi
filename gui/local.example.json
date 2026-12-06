@@ -1,0 +1,9 @@
+{
+  "engine": "C:\\path\\to\\YaneuraOu.exe",
+  "eval": "C:\\path\\to\\eval",
+  "llmProvider": "",
+  "llmBase": "",
+  "llmModel": "",
+  "llmEffort": "",
+  "llmEffortId": ""
+}

@@ -3,41 +3,114 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>対局</title>
+  <title>MyShogi</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header>
-    <h1>対局</h1>
-    <p id="status">読み込み中</p>
+  <header class="topbar">
+    <h1>MyShogi</h1>
+    <div class="top-actions">
+      <select id="agent" aria-label="エージェント"><option>読み込み中</option></select>
+      <select id="effort" aria-label="エフォート" disabled><option>なし</option></select>
+      <button type="button" id="new">最初から</button>
+    </div>
   </header>
   <main>
-    <section class="table">
-      <div class="hand" id="hand-gote" aria-label="後手の持駒"></div>
+    <section class="stage">
       <div class="board-wrap">
-        <div class="file-labels" id="file-labels"></div>
-        <div class="board-row">
-          <div class="board" id="board"></div>
-          <div class="rank-labels" id="rank-labels"></div>
+        <div class="hand" id="hand-gote" aria-label="後手の持駒"></div>
+        <div class="board-block">
+          <div class="file-labels" id="file-labels"></div>
+          <div class="board-row">
+            <div class="board-stack">
+              <div class="board" id="board"></div>
+              <svg id="arrows" class="arrows" aria-hidden="true"></svg>
+            </div>
+            <div class="rank-labels" id="rank-labels"></div>
+          </div>
+        </div>
+        <div class="hand" id="hand-sente" aria-label="先手の持駒"></div>
+      </div>
+      <div class="lesson-frame">
+        <div id="lesson" class="lesson"></div>
+        <div id="lesson-dock" class="lesson-dock" hidden>
+          <form id="ask-form" class="ask-form" hidden>
+            <textarea id="ask-text" rows="2" placeholder="この解説について聞く"></textarea>
+            <button type="submit" id="ask-send">送信</button>
+          </form>
+          <div id="lesson-dock-face" class="lesson-dock-face"></div>
         </div>
       </div>
-      <div class="hand" id="hand-sente" aria-label="先手の持駒"></div>
     </section>
-    <aside class="record">
-      <h2>棋譜</h2>
-      <ol id="moves"></ol>
+    <div class="side-col">
       <div class="actions">
-        <button type="button" id="undo">待った</button>
-        <button type="button" id="new">最初から</button>
+        <aside class="side">
+          <div class="notice">
+            <p id="status">読み込み中</p>
+            <p id="notice-text"></p>
+            <button type="button" id="gate-go" hidden>そのまま続ける</button>
+            <button type="button" id="branch-play" hidden>この手を指す</button>
+          </div>
+        </aside>
+        <button type="button" id="book-mode" class="switch" role="switch" aria-checked="false">
+          <span class="switch-name">候補手表示</span>
+          <span class="switch-word is-off">分岐時</span>
+          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          <span class="switch-word is-on">常に</span>
+        </button>
+        <label class="book-limit" for="book-limit">
+          候補数
+          <input id="book-limit" type="range" min="1" max="5" value="1" step="1">
+          <span id="book-limit-n">1</span>
+        </label>
+        <label class="book-limit" for="depth">
+          探索深度
+          <input id="depth" type="range" min="1" max="5" value="2" step="1">
+          <span id="depth-n">2</span>
+        </label>
+        <div class="transport">
+          <button type="button" id="back">戻す</button>
+          <input id="ply-range" type="range" min="0" max="0" value="0" aria-label="棋譜の位置">
+          <button type="button" id="forward">進む</button>
+        </div>
+        <aside id="kifu" class="kifu">
+          <h2>棋譜</h2>
+          <ol id="moves"></ol>
+        </aside>
+        <div class="shelf-row">
+          <section id="branch-frame" class="strip-frame">
+            <h2>分岐</h2>
+            <div id="strips" class="strips"></div>
+          </section>
+          <section id="save-frame" class="strip-frame">
+            <h2>保存盤面</h2>
+            <div id="shelf-strips" class="strips shelf"></div>
+          </section>
+        </div>
       </div>
-      <p class="who">先手はあなた。後手は盤が合法手から無作為に返す。評価値でも定跡でもない。</p>
-    </aside>
+    </div>
   </main>
   <div id="promo" class="promo" hidden>
     <div class="promo-card">
       <p>成りますか</p>
       <button type="button" id="promo-yes">成る</button>
       <button type="button" id="promo-no">不成</button>
+    </div>
+  </div>
+  <div id="shelf-ask" class="promo" hidden>
+    <div class="promo-card">
+      <p>今の盤面を保存しますか</p>
+      <button type="button" id="shelf-keep">保存する</button>
+      <button type="button" id="shelf-drop">保存しない</button>
+      <button type="button" id="shelf-cancel">やめる</button>
+    </div>
+  </div>
+  <div id="fresh" class="promo" hidden>
+    <div class="promo-card">
+      <p>どちらで始めますか</p>
+      <button type="button" id="fresh-sente">先手</button>
+      <button type="button" id="fresh-gote">後手</button>
+      <button type="button" id="fresh-cancel">やめる</button>
     </div>
   </div>
   <script src="/app.js"></script>

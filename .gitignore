@@ -1,9 +1,29 @@
-# 定跡の実体は再配布しない。何を置いているかは books/manifest.json だけ残す。
+# 定跡の実体と入手物は再配布しない。一覧と変換スクリプトだけ残す。
+# エンジン、評価関数、定跡、圧縮ファイルをリポジトリのどこに置いても公開対象に入れない。
+*.exe
+*.7z
+*.zip
+nn.bin
+*.db
 books/*
 !books/manifest.json
+!books/convert_gikou.py
+!books/convert_article.py
+!books/score_books.py
 
-# 対局中の局面
+# このPCだけの設定、鍵、対局中の記録
+gui/local.json
+gui/.env
 gui/session.json
+gui/session.bak.json
+gui/agent.json
+gui/agent.json.tmp
+gui/events.log
+gui/llm_tokens.jsonl
+gui/commentary_keep.json
+
+# 作業メモ。対局の仕様は 探索と定跡.md
+計画.md
 
 __pycache__/
 *.py[cod]
