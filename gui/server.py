@@ -26,7 +26,7 @@ from shogi.KIF import Exporter
 from shogi.Move import SQUARE_NAMES
 from shogi.Piece import PIECE_JAPANESE_SYMBOLS, PIECE_SYMBOLS
 
-from book import Books
+from book import Books, rank_key, shown_value
 from candidates import latest_departure, position_id, read_candidates
 from engine import EnginePool
 import commentary
@@ -77,6 +77,36 @@ PLAYER = "sente"
 REV = 1
 BOOK = Books()
 ENGINE = EnginePool(2, 2)
+
+
+def cached_moves(board):
+    return BOOK.apply_engine_scores(board, BOOK.moves_for(board))
+
+
+def ranked_moves(board):
+    """この局面の定跡手を、やねうら王の同じ尺度で一度だけ読む。ファイルの値は残す。"""
+    moves = BOOK.moves_for(board)
+    if not moves:
+        return moves
+    missing = BOOK.missing_scores(board, moves)
+    if missing and ENGINE.ready:
+        legal = []
+        for usi in missing:
+            try:
+                move = shogi.Move.from_usi(usi)
+            except ValueError:
+                continue
+            if move in board.legal_moves:
+                legal.append(usi)
+        if legal:
+            found, complete = ENGINE.score_moves(board.sfen(), legal)
+        else:
+            found, complete = {}, True
+        if complete:
+            BOOK.remember_scores(board, missing, found, True)
+        elif found:
+            BOOK.remember_scores(board, list(found), found, True)
+    return BOOK.apply_engine_scores(board, moves)
 CACHE = {"node": None, "info": None}
 STUDY = {
     "ready": False,
@@ -198,7 +228,7 @@ def timeline():
         "usi": None,
         "ply": 0,
         "legal": legal_of(board),
-        "marks": marks_of(board),
+        "marks": marks_of(board, ranked_moves(board)),
     }]
     for index, item in enumerate(HISTORY, start=1):
         board.push(shogi.Move.from_usi(item["usi"]))
@@ -207,7 +237,7 @@ def timeline():
             "usi": item["usi"],
             "ply": index,
             "legal": legal_of(board),
-            "marks": marks_of(board),
+            "marks": marks_of(board, ranked_moves(board)),
         })
     return frames
 
@@ -670,16 +700,13 @@ def fmt_cp(value):
 
 
 def annotate(board, moves):
-    ranked = sorted(
-        moves,
-        key=lambda move: (-move["value"], -move["depth"]),
-    )
+    ranked = sorted(moves, key=rank_key, reverse=True)
     view = 1 if board.turn == shogi.BLACK else -1
     return [
         {
             "usi": move["usi"],
             "kif": Exporter.kif_move_from(move["usi"], board),
-            "value": move["value"] * view,
+            "value": shown_value(move) * view,
         }
         for move in ranked
     ]
@@ -689,7 +716,7 @@ def book_line(board, plies):
     current = shogi.Board(board.sfen())
     line = []
     for _ in range(plies):
-        chosen = BOOK.best(BOOK.moves_for(current))
+        chosen = BOOK.best(ranked_moves(current))
         if not chosen:
             break
         line.append(Exporter.kif_move_from(chosen["usi"], current))
@@ -792,14 +819,14 @@ def make_study(info, node):
         parent = shogi.Board()
         for usi in node[:-1]:
             parent.push(shogi.Move.from_usi(usi))
-        ranked = annotate(parent, BOOK.moves_for(parent))
+        ranked = annotate(parent, ranked_moves(parent))
         alts = ranked[:6]
         kif = commentary.marked(side_name(parent.turn), face(Exporter.kif_move_from(node[-1], parent)))
         moment = kif
         judge = judge_text(kif, node[-1], ranked)
         plain = plain_judge(kif, node[-1], ranked)
     else:
-        alts = annotate(board, BOOK.moves_for(board))[:6]
+        alts = annotate(board, ranked_moves(board))[:6]
         judge = "まだ指していません。先手の定跡候補です。"
         plain = judge
     shown = shogi.Board()
@@ -842,7 +869,7 @@ def make_study(info, node):
 
 
 def respond():
-    chosen = BOOK.best(BOOK.moves_for(BOARD))
+    chosen = BOOK.best(ranked_moves(BOARD))
     if chosen:
         apply_move(chosen["usi"], "book")
         return
@@ -1236,10 +1263,12 @@ def play_frames(usis):
     return frames
 
 
-def marks_of(board):
+def marks_of(board, moves=None):
     """この局面の定跡手を、評価の高い順に全部返す。表示数は画面側で切る。"""
+    if moves is None:
+        moves = cached_moves(board)
     found = []
-    for item in annotate(board, BOOK.moves_for(board)):
+    for item in annotate(board, moves):
         mark = mark_of(item["usi"])
         mark["kif"] = face(item["kif"])
         mark["value"] = item["value"]
@@ -1885,7 +1914,7 @@ def position_words(past, tokens):
     if err:
         return err
     side = "先手" if board.turn == shogi.BLACK else "後手"
-    alts = annotate(board, BOOK.moves_for(board))
+    alts = annotate(board, ranked_moves(board))
     if alts:
         book = "定跡の手は" + "、".join(
             "%sが%s" % (
@@ -2833,7 +2862,7 @@ def stop_package(past, candidate, deep, actual=None):
     board = shogi.Board()
     for usi in past:
         board.push(shogi.Move.from_usi(usi))
-    alts = annotate(board, BOOK.moves_for(board))
+    alts = annotate(board, ranked_moves(board))
     if not alts:
         return {"leave": False}
     side = side_name(board.turn)
@@ -2940,7 +2969,7 @@ def forecast_package(past):
         if move not in board.legal_moves:
             return {"leave": False}
         board.push(move)
-    alts = annotate(board, BOOK.moves_for(board))
+    alts = annotate(board, ranked_moves(board))
     side = side_name(board.turn)
     best_move = {"side": side, "kif": face(alts[0]["kif"])} if alts else None
     branches = []
@@ -3076,7 +3105,7 @@ def preview_move(usi):
     move = shogi.Move.from_usi(usi)
     if move not in BOARD.legal_moves:
         raise ValueError("illegal")
-    alts = annotate(BOARD, BOOK.moves_for(BOARD))
+    alts = annotate(BOARD, ranked_moves(BOARD))
     if alts:
         mine = next((item for item in alts if item["usi"] == usi), None)
         best = alts[0]
@@ -3093,7 +3122,7 @@ def book_usis(board, plies):
     current = shogi.Board(board.sfen())
     found = []
     for _ in range(plies):
-        chosen = BOOK.best(BOOK.moves_for(current))
+        chosen = BOOK.best(ranked_moves(current))
         if not chosen:
             break
         found.append(chosen["usi"])
@@ -3218,7 +3247,7 @@ class Handler(BaseHTTPRequestHandler):
                     if move not in BOARD.legal_moves:
                         raise ValueError("illegal")
                     past = [item["usi"] for item in HISTORY]
-                    alts = annotate(BOARD, BOOK.moves_for(BOARD))
+                    alts = annotate(BOARD, ranked_moves(BOARD))
                 if alts:
                     mine = next((item for item in alts if item["usi"] == usi), None)
                     best = alts[0]

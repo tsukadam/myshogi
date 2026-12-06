@@ -1,7 +1,6 @@
-# 評価値・深さ・ponder が空の定跡へ、エンジンの読みを書き込む。
-# 評価値は、その手を選んだ側から見た点数。ponder は読み筋の2手目。
-# 深さ 0 の手が未了。途中で止めても、深さが入った手は読み直さない。
-# 対局中のエンジンとは別のプロセスで、スレッドは2本。
+# 定跡ファイルの評価値は書き換えない。
+# 順位に使う評価は、対局でその局面を初めて比べるときに books/engine_scores.db へ書く。
+# このスクリプトを実行してもファイルは変えない。変換そのものはやねうら王を使わない。
 
 import argparse
 import sys
@@ -82,6 +81,7 @@ def book_value(kind, value):
     return value
 
 
+# 一括で読み直す処理は、対局の初回評価に移した。ここからは起動しない。
 class Reader:
     def __init__(self):
         import queue
@@ -243,70 +243,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ms", type=int, default=500)
     parser.add_argument("--limit", type=int, default=0)
-    args = parser.parse_args()
-    paths = book_paths()
-    books = []
-    index = {}
-    for path in paths:
-        header, positions = load_db(path)
-        book = {"path": path, "header": header, "positions": positions, "dirty": False}
-        books.append(book)
-        for pos_i, pos in enumerate(positions):
-            for move_i, move in enumerate(pos["moves"]):
-                index.setdefault(pos["sfen"], []).append((book, pos_i, move_i))
-    pending = []
-    for sfen, refs in index.items():
-        if any(ref[0]["positions"][ref[1]]["moves"][ref[2]]["depth"] <= 0 for ref in refs):
-            pending.append(sfen)
-    print("books", len(books), "positions", len(index), "pending", len(pending), flush=True)
-    if not pending:
-        return
-    if args.limit:
-        pending = pending[: args.limit]
-    reader = Reader()
-    started = time.time()
-    done = 0
-    try:
-        for sfen in pending:
-            refs = index[sfen]
-            usis = []
-            for book, pos_i, move_i in refs:
-                usi = book["positions"][pos_i]["moves"][move_i]["usi"]
-                if usi not in usis:
-                    usis.append(usi)
-            try:
-                board = shogi.Board(sfen)
-            except Exception:
-                print("bad sfen", sfen[:40], flush=True)
-                continue
-            usis = [usi for usi in usis if _legal(board, usi)]
-            if not usis:
-                continue
-            found = reader.score(sfen, usis, args.ms)
-            touched = set()
-            for book, pos_i, move_i in refs:
-                move = book["positions"][pos_i]["moves"][move_i]
-                got = found.get(move["usi"])
-                if not got or move["depth"] > 0:
-                    continue
-                move["value"], move["depth"], move["ponder"] = got
-                book["dirty"] = True
-                touched.add(id(book))
-            done += 1
-            if done == 1 or done % 20 == 0:
-                _flush(books)
-                elapsed = time.time() - started
-                print(
-                    "scored %d/%d %.1fs %.2fs/pos" % (done, len(pending), elapsed, elapsed / done),
-                    flush=True,
-                )
-            if (ROOT / "score_stop").exists():
-                print("stop requested", flush=True)
-                break
-    finally:
-        _flush(books)
-        reader.close()
-    print("finished", done, flush=True)
+    parser.parse_args()
+    print(
+        "定跡ファイルの評価値は変更しない。比べる評価は、対局でその局面を初めて使うときに books/engine_scores.db へ書く。",
+        flush=True,
+    )
 
 
 def _legal(board, usi):

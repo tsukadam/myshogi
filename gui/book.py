@@ -1,6 +1,6 @@
-# 定跡は先手番の局面だけが入っている。
-# 後手番は盤を180度回して先手番に直し、ヒットした手を戻す。
-# 同じ形式の定跡を複数開く。同じ手は評価値、次に深さの大きい方を残す。出現回数は順位に使わない。
+# 定跡ファイルの評価値は残す。順位は、初めてその局面を比べたやねうら王の評価を使う。
+# ペタブックだけ先手番・手数0に正規化してある。後手番は盤を回して引き、手を戻す。
+# 出典名は、ファイルに書いてある評価値、次に深さが大きい方を先頭にする。出現回数は使わない。
 
 import threading
 from pathlib import Path
@@ -37,6 +37,30 @@ BOOKS = [
 ]
 FILES = "123456789"
 RANKS = "abcdefghi"
+SCORE_PATH = ROOT / "books" / "engine_scores.db"
+
+
+def score_key(board):
+    """評価を残す局面。手数だけを 0 にそろえ、盤の向きは変えない。"""
+    parts = board.sfen().split()
+    parts[-1] = "0"
+    return " ".join(parts)
+
+
+def rank_key(move):
+    """大きい方が上。読み直した評価がある手を、ファイルの値より先に並べる。"""
+    if move.get("engineValue") is not None:
+        return (1, int(move["engineValue"]), int(move.get("engineDepth") or 0))
+    if move.get("engineMiss"):
+        return (0, -10**9, 0)
+    return (0, int(move["value"]), int(move["depth"]))
+
+
+def shown_value(move):
+    """手番側から見た点数。読み直しがあればそれを、無ければファイルの値を返す。"""
+    if move.get("engineValue") is not None:
+        return int(move["engineValue"])
+    return int(move["value"])
 
 
 def flip_sq(sq):
@@ -136,7 +160,7 @@ class Book:
             return None
         return max(
             enumerate(moves),
-            key=lambda pair: (pair[1]["value"], pair[1]["depth"], -pair[0]),
+            key=lambda pair: (rank_key(pair[1]), -pair[0]),
         )[1]
 
     def _find(self, key):
@@ -206,6 +230,9 @@ class Books:
     def __init__(self, books=None):
         chosen = list(BOOKS if books is None else books)
         self.books = []
+        self.score_path = SCORE_PATH
+        self.score_lock = threading.Lock()
+        self.engine_scores = {}
         for item in chosen:
             path, normalized = item[0], item[1]
             label = item[2] if len(item) > 2 else None
@@ -222,6 +249,80 @@ class Books:
             print("books none", flush=True)
             return
         print("books %s" % ", ".join(book.path.name for book in self.books), flush=True)
+        self._load_engine_scores()
+
+    def _load_engine_scores(self):
+        path = self.score_path
+        if not path.is_file():
+            return
+        key = None
+        for line in path.read_text(encoding="ascii", errors="replace").splitlines():
+            if line.startswith("#") or not line.strip():
+                continue
+            if line.startswith("sfen "):
+                key = line[5:]
+                self.engine_scores.setdefault(key, {})
+                continue
+            if key is None:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            usi = parts[0]
+            if parts[1] == ".":
+                self.engine_scores[key][usi] = None
+                continue
+            if len(parts) < 3:
+                continue
+            try:
+                self.engine_scores[key][usi] = {"value": int(parts[1]), "depth": int(parts[2])}
+            except ValueError:
+                continue
+
+    def missing_scores(self, board, moves):
+        slot = self.engine_scores.get(score_key(board), {})
+        return [move["usi"] for move in moves if move["usi"] not in slot]
+
+    def remember_scores(self, board, requested, found, complete):
+        """読んだ評価を追記する。定跡ファイル側の value は変えない。"""
+        targets = list(requested) if complete else [usi for usi in requested if usi in found]
+        if not targets:
+            return
+        key = score_key(board)
+        with self.score_lock:
+            slot = self.engine_scores.setdefault(key, {})
+            lines = ["sfen " + key]
+            for usi in targets:
+                got = found.get(usi)
+                if got:
+                    value = int(got["value"])
+                    depth = int(got["depth"])
+                    slot[usi] = {"value": value, "depth": depth}
+                    lines.append("%s %d %d" % (usi, value, depth))
+                else:
+                    slot[usi] = None
+                    lines.append(usi + " .")
+            self.score_path.parent.mkdir(parents=True, exist_ok=True)
+            new = not self.score_path.exists()
+            with self.score_path.open("a", encoding="ascii", newline="\n") as handle:
+                if new:
+                    handle.write("# engine scores. book values stay in the .db\n")
+                handle.write("\n".join(lines) + "\n")
+
+    def apply_engine_scores(self, board, moves):
+        slot = self.engine_scores.get(score_key(board))
+        if not slot:
+            return moves
+        for move in moves:
+            got = slot.get(move["usi"], "absent")
+            if got == "absent":
+                continue
+            if got is None:
+                move["engineMiss"] = True
+            else:
+                move["engineValue"] = got["value"]
+                move["engineDepth"] = got["depth"]
+        return moves
 
     def moves_for(self, board):
         merged = {}
@@ -252,5 +353,5 @@ class Books:
             return None
         return max(
             enumerate(moves),
-            key=lambda pair: (pair[1]["value"], pair[1]["depth"], -pair[0]),
+            key=lambda pair: (rank_key(pair[1]), -pair[0]),
         )[1]

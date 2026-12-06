@@ -197,6 +197,7 @@ class Engine:
         self.lock = threading.Lock()
         self.ready = False
         self.searching = False
+        self.halted = False
 
     def start(self, hash_mb=256, threads=8, guard=None):
         with self.lock:
@@ -372,8 +373,84 @@ class Engine:
             except queue.Empty:
                 return
 
+    def score_moves(self, sfen, usis, per_ms=500):
+        """指定した手だけを、1手あたり per_ms でまとめて読む。途中で止めたら完了にしない。"""
+        usis = list(dict.fromkeys(usi for usi in usis if usi))
+        with self.lock:
+            if not self.ready or self.proc is None:
+                return {}, False
+            self.halted = False
+            found = {}
+            completed = True
+            changed = False
+            try:
+                for start in range(0, len(usis), 8):
+                    chunk = usis[start : start + 8]
+                    part, done = self._score_chunk(sfen, chunk, max(1, int(per_ms)) * len(chunk))
+                    found.update(part)
+                    changed = True
+                    if not done or self.halted:
+                        completed = False
+                        break
+            except Exception as exc:
+                completed = False
+                print("engine score failed %s" % exc, flush=True)
+            finally:
+                if changed:
+                    try:
+                        self._send("setoption name MultiPV value 1")
+                        self._send("isready")
+                        self._wait("readyok", 30)
+                    except Exception:
+                        completed = False
+            return found, completed
+
+    def _score_chunk(self, sfen, usis, movetime_ms):
+        self._send("setoption name MultiPV value %d" % len(usis))
+        self._send("isready")
+        self._wait("readyok", 30)
+        self._drain()
+        self._send("position sfen %s" % sfen)
+        self._send("go movetime %d searchmoves %s" % (movetime_ms, " ".join(usis)))
+        print(
+            "engine go slot=%d kind=score count=%d movetime=%d" % (self.slot, len(usis), movetime_ms),
+            flush=True,
+        )
+        self.searching = True
+        rows = {}
+        saw_best = False
+        try:
+            while True:
+                line = self._wait_line(movetime_ms / 1000 + 20)
+                if line is None:
+                    break
+                if line.startswith("info ") and " score " in line:
+                    parsed = _parse_score_info(line)
+                    if not parsed:
+                        continue
+                    _multi, score, pv, depth = parsed
+                    if not pv or not score:
+                        continue
+                    slot = rows.setdefault(pv[0], {"score": score, "depth": depth})
+                    slot["score"] = score
+                    if depth > slot["depth"]:
+                        slot["depth"] = depth
+                if line.startswith("bestmove"):
+                    saw_best = True
+                    break
+        finally:
+            self.searching = False
+        found = {}
+        for usi, slot in rows.items():
+            score = slot.get("score")
+            if not score:
+                continue
+            found[usi] = {"value": _score_cp(score), "depth": max(1, slot.get("depth") or 1)}
+        return found, saw_best and not self.halted
+
     def request_stop(self):
         """探索中なら stop を送る。読み取り側のロックは取らない。"""
+        self.halted = True
         if not self.searching or self.proc is None:
             return False
         try:
@@ -402,6 +479,24 @@ class Engine:
                 proc.kill()
             except Exception:
                 pass
+
+
+def _score_cp(score):
+    if score["kind"] == "mate":
+        ply = min(abs(score["value"]), 29999)
+        magnitude = max(1, 30000 - ply)
+        return magnitude if score["value"] > 0 else -magnitude
+    return score["value"]
+
+
+def _parse_score_info(line):
+    parsed = _parse_info(line)
+    if not parsed:
+        return None
+    multi, score, pv = parsed
+    parts = line.split()
+    depth = int(parts[parts.index("depth") + 1]) if "depth" in parts else 0
+    return multi, score, pv, depth
 
 
 def _parse_info(line):
@@ -546,5 +641,14 @@ class EnginePool:
         eng = self._acquire()
         try:
             return eng.analyze_many(moves, count, movetime_ms)
+        finally:
+            self._release(eng)
+
+    def score_moves(self, sfen, usis, per_ms=500):
+        if not self.ready:
+            return {}, False
+        eng = self._acquire()
+        try:
+            return eng.score_moves(sfen, usis, per_ms)
         finally:
             self._release(eng)

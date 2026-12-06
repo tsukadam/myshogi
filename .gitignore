@@ -22,8 +22,9 @@ gui/events.log
 gui/llm_tokens.jsonl
 gui/commentary_keep.json
 
-# 作業メモ。対局の仕様は 探索と定跡.md
+# 作業メモ。公開向けの探索仕様は README。
 計画.md
+探索と定跡.md
 
 __pycache__/
 *.py[cod]
