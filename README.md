@@ -24,7 +24,7 @@ copy local.example.json local.json
 copy .env.example .env
 ```
 
-`gui/.env` にキーを書く。見本は `gui/.env.example` 。
+`gui/.env` にLLMのAPIキーを書く。見本は `gui/.env.example` 。
 
 ```
 LLM_API_KEY=
