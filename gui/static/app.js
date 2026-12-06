@@ -519,6 +519,19 @@ function viaLabel(move) {
   return VIA[move.via] || "";
 }
 
+function moveTo(usi) {
+  if (!usi || usi.length < 4) return "";
+  return usi.slice(2, 4);
+}
+
+function kifuText(move, previous) {
+  const text = face((move && move.kif) || "");
+  if (!previous || !text || text.length < 3 || text.startsWith("同") || text.endsWith("打")) return text;
+  const to = moveTo(move.usi);
+  if (!to || to !== moveTo(previous.usi)) return text;
+  return text.slice(0, 2) + "同" + text.slice(2);
+}
+
 function viewedMoves() {
   const branch = currentBranch();
   if (branch) {
@@ -526,6 +539,7 @@ function viewedMoves() {
       kif: frame.kif,
       side: frame.side,
       via: frame.via || "",
+      usi: frame.usi,
     }));
   }
   const moves = (state && state.moves) || [];
@@ -551,7 +565,8 @@ function renderMoves() {
       const label = viaLabel(move);
       const tag = label ? `<span class="tag">${label}</span>` : "<span></span>";
       const now = index === focus ? " now" : "";
-      return `<li class="${now.trim()}"><span class="n">${index + 1}</span><span>${mark}${esc(face(move.kif || ""))}</span>${tag}</li>`;
+      const shown = kifuText(move, items[index - 1]);
+      return `<li class="${now.trim()}"><span class="n">${index + 1}</span><span>${mark}${esc(shown)}</span>${tag}</li>`;
     })
     .join("");
   const current = movesEl.querySelector(".now") || movesEl.lastElementChild;
@@ -960,7 +975,11 @@ function fixSquares(text) {
 }
 
 function paintMoves(html) {
-  return html.replace(MOVE_RE, (token) => `<span class="move">${token}</span>`);
+  return html.replace(MOVE_RE, (token, offset, source) => {
+    const next = source.charAt(offset + token.length);
+    if (token.endsWith("と") && DIGIT[next]) return token;
+    return `<span class="move">${token}</span>`;
+  });
 }
 
 function paintModel(text) {
@@ -1083,6 +1102,7 @@ function renderDock(hasModel) {
   const busy = holding || thinking();
   let mode = "none";
   if (!state) mode = "none";
+  else if (state.readingForecast) mode = "spinner";
   else if (where.kind === "ply") mode = essayAt(dockPlace) ? "input-dim" : "none";
   else if (!hasModel && (busy || viewWaiting())) mode = "spinner";
   else if (hasModel && asking) mode = "input-spin";
@@ -1244,7 +1264,6 @@ function forecastPly() {
   if (viewId === "ply" && gameCursor != null) {
     const view = timelineView(gameCursor);
     if (view.side === player) ply = gameCursor;
-    else if (gameCursor > 0 && ((state.moves || [])[gameCursor - 1] || {}).side === player) ply = gameCursor - 1;
   } else if (!state.stopped) {
     if (!(state.result || {}).over && state.side === player) ply = (state.moves || []).length;
   }
@@ -1659,6 +1678,11 @@ window.addEventListener("mousedown", (event) => {
 window.addEventListener("click", (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
+  if (target.closest(".hint")) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   if (target.closest("#forecast")) {
     if (!state || holding || thinking()) return;
     const ply = forecastPly();

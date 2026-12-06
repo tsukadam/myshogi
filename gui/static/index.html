@@ -54,17 +54,29 @@
         </aside>
         <button type="button" id="book-mode" class="switch" role="switch" aria-checked="false">
           <span class="switch-name">候補手表示</span>
+          <span class="hint" tabindex="0">
+            <span class="hint-mark" aria-hidden="true">i</span>
+            <span class="hint-pop" role="tooltip">候補手を表す矢印の表示タイミング。</span>
+          </span>
           <span class="switch-word is-off">分岐時</span>
           <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
           <span class="switch-word is-on">常に</span>
         </button>
         <label class="book-limit" for="book-limit">
-          候補数
+          <span class="limit-name">候補数</span>
+          <span class="hint" tabindex="0">
+            <span class="hint-mark" aria-hidden="true">i</span>
+            <span class="hint-pop" role="tooltip">矢印の表示数。定跡優先で、あとは評価値</span>
+          </span>
           <input id="book-limit" type="range" min="1" max="5" value="1" step="1">
           <span id="book-limit-n">1</span>
         </label>
         <label class="book-limit" for="depth">
-          探索深度
+          <span class="limit-name">探索深度</span>
+          <span class="hint" tabindex="0">
+            <span class="hint-mark" aria-hidden="true">i</span>
+            <span class="hint-pop" role="tooltip">ＬＬＭ解説の探索深度。指し手や分岐の判定には無関係</span>
+          </span>
           <input id="depth" type="range" min="1" max="5" value="2" step="1">
           <span id="depth-n">2</span>
         </label>

@@ -102,10 +102,10 @@ ASKING = ""
 NOTE = {"key": (), "text": "", "chat": []}
 DEPTHS = {
     1: {"plies": 4, "count": 2, "ms": 1000, "calls": 4},
-    2: {"plies": 8, "count": 3, "ms": 1000, "calls": 6},
+    2: {"plies": 8, "count": 3, "ms": 1500, "calls": 6},
     3: {"plies": 12, "count": 4, "ms": 2000, "calls": 8},
-    4: {"plies": 16, "count": 6, "ms": 2000, "calls": 10},
-    5: {"plies": 16, "count": 8, "ms": 3000, "calls": 12},
+    4: {"plies": 16, "count": 6, "ms": 3000, "calls": 10},
+    5: {"plies": 16, "count": 8, "ms": 4000, "calls": 12},
 }
 BUSY = False
 
@@ -541,6 +541,20 @@ def rebuild():
     global BOARD, HISTORY
     HISTORY = fold_log(LOG)
     BOARD = replay_board(HISTORY)
+
+
+def seal_forecast_play(ply, usi):
+    """分岐予想を出した局面で今指した手は、その手ではもう分岐で止めない。"""
+    if DEPARTURE is None or not DEPARTURE.get("forecast"):
+        return
+    try:
+        judged = int(DEPARTURE.get("ply"))
+        played = int(ply)
+    except (TypeError, ValueError):
+        return
+    if judged != played:
+        return
+    LOG.append({"op": "stop", "ply": judged, "usi": usi})
 
 
 def followed_stop(log):
@@ -1091,8 +1105,16 @@ def adopt_diverged(prefix, usi):
         board.push(move)
         moves.append({"usi": item, "kif": kif, "side": side})
     snapshot(LOG, PLAYER)
+    judged = None
+    if DEPARTURE is not None and DEPARTURE.get("forecast"):
+        try:
+            judged = int(DEPARTURE.get("ply"))
+        except (TypeError, ValueError):
+            judged = None
     LOG = [{"op": "new", "side": PLAYER}]
     for index, item in enumerate(moves):
+        if judged is not None and index == len(moves) - 1 and judged == len(prefix):
+            LOG.append({"op": "stop", "ply": judged, "usi": item["usi"]})
         LOG.append(
             {
                 "op": "move",
@@ -1130,10 +1152,12 @@ def do_play_at(ply, usi, prefix=None):
     remember_latest(ply)
     stop = active_stop(LOG)
     if stop and stop.get("ply") == ply:
+        seal_forecast_play(ply, usi)
         apply_move(usi, "player", ply)
     else:
         if ply < len(line):
             LOG.append({"op": "undo", "ply": ply})
+        seal_forecast_play(ply, usi)
         apply_move(usi, "player")
     kick()
 
@@ -1149,6 +1173,7 @@ def do_move(usi):
     reject_if_busy()
     if side_name(BOARD.turn) != PLAYER:
         raise ValueError("turn")
+    seal_forecast_play(len(HISTORY), usi)
     apply_move(usi, "player")
     kick()
 
@@ -2045,15 +2070,23 @@ def depth_limits():
     return dict(DEPTHS.get(DEPTH, DEPTHS[2]))
 
 
+def second_count(ms):
+    """1000ミリ秒を1秒として書く。1500ミリ秒は1.5秒。"""
+    ms = int(ms)
+    if ms % 1000 == 0:
+        return "%d" % (ms // 1000)
+    return "%.1f" % (ms / 1000.0)
+
+
 def read_phrase(limits):
-    return "%d秒の読み" % max(1, int(limits["ms"]) // 1000)
+    return "%s秒の読み" % second_count(limits["ms"])
 
 
 def limit_sentence(limits):
-    return "探索の上限。読み筋は%d手まで。候補は%d本まで。エンジンは%d秒。道具は%d回まで。" % (
+    return "探索の上限。読み筋は%d手まで。候補は%d本まで。エンジンは%s秒。道具は%d回まで。" % (
         limits["plies"],
         limits["count"],
-        max(1, limits["ms"] // 1000),
+        second_count(limits["ms"]),
         limits["calls"],
     )
 
@@ -2075,9 +2108,9 @@ def depth_facts(past, limits):
         % (limits["count"], limits["plies"], time.time() - started, head),
         flush=True,
     )
-    seconds = max(1, int(limits["ms"]) // 1000)
+    seconds = second_count(limits["ms"])
     return (
-        "深度の設定で、今の局面は先に読んである。候補%d本、読み筋%d手、%d秒。\n%s\n%s\n"
+        "深度の設定で、今の局面は先に読んである。候補%d本、読み筋%d手、%s秒。\n%s\n%s\n"
         "同じ局面を同じ本数・同じ手数で candidates し直さなくていい。この局面の look も取り直さなくていい。別の手順が要るときだけ道具を使う。"
         % (limits["count"], limits["plies"], seconds, text, looked)
     )
