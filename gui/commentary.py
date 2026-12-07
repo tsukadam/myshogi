@@ -892,6 +892,7 @@ def complete_chat(messages, model_id, pairs, call, on_text):
 _FILE_OUT = "１２３４５６７８９"
 _RANK_OUT = "一二三四五六七八九"
 _DIGIT = {ch: (index % 9) + 1 for index, ch in enumerate("123456789１２３４５６７８９")}
+_NUMBER = set("0123456789０１２３４５６７８９")
 _SQUARE_NEXT = set("のへにをはがでと、。．！？ \n\t）」』】歩香桂銀金角飛王玉と杏圭全馬龍竜右左上引寄直成打")
 _SIGN = set("+-＋－")
 
@@ -909,7 +910,7 @@ def fix_squares(text):
         if (
             file_no
             and rank_no
-            and prev not in _DIGIT
+            and prev not in _NUMBER
             and prev not in _SIGN
             and (not nxt or nxt in _SQUARE_NEXT)
         ):

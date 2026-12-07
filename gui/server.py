@@ -2004,18 +2004,10 @@ def tool_candidates(past, args, limits):
         return "エンジンがまだ読めない。"
     usis = list(past) + [move.usi() for move in played]
     rows = ENGINE.analyze_many(usis, count, movetime_ms=limits["ms"])
-    if not rows:
-        return "エンジンが候補を返さなかった。"
-    lines = []
-    for index, row in enumerate(rows, start=1):
-        names = pv_words(board, row.get("pv") or [], limit)
-        if not names:
-            continue
-        score = sente_score_of({"score": row.get("score")}, usis)
-        follow = "、".join(names[1:]) if len(names) > 1 else "なし"
-        lines.append("%d。%s。評価は%s。続きは%s" % (index, names[0], score_words(score), follow))
     where = "この局面" if not played else "、".join(pv_words_played(past, played)) + "のあと"
-    body = "%s。%s。%s。" % (where, read_phrase(limits), "。".join(lines))
+    body = format_candidate_text(board, usis, rows, limit, limits["ms"], where)
+    if not body:
+        return "エンジンが候補を返さなかった。"
     return body + count_note + ply_note
 
 
@@ -2120,28 +2112,280 @@ def limit_sentence(limits):
     )
 
 
+REPLY_SLOT_MS = 500
+REPLY_LOOK_MS = 100
+REPLY_CONFIRM_MS = 400
+REPLY_GAP = 150
+
+
+def format_candidate_text(board, usis, rows, limit, ms, where):
+    lines = []
+    for index, row in enumerate(rows or [], start=1):
+        names = pv_words(board, row.get("pv") or [], limit)
+        if not names:
+            continue
+        score = sente_score_of({"score": row.get("score")}, usis)
+        follow = "、".join(names[1:]) if len(names) > 1 else "なし"
+        lines.append("%d。%s。評価は%s。続きは%s" % (index, names[0], score_words(score), follow))
+    if not lines:
+        return ""
+    return "%s。%s秒の読み。%s。" % (where, second_count(ms), "。".join(lines))
+
+
+def mover_value(score):
+    """手番側の点数。大きい方が手番側に良い。詰みは歩の点数より外に置く。"""
+    if not score:
+        return None
+    kind = score.get("kind")
+    value = score.get("value")
+    if kind == "mate":
+        if value > 0:
+            return 100000 - value
+        if value < 0:
+            return -100000 - value
+        return 0
+    if kind == "cp":
+        return value
+    return None
+
+
+def reply_position(board):
+    """王手、直前の成り、同じ駒を二通り以上で取れる局面。"""
+    if board.is_check():
+        return True
+    if board.move_stack and board.move_stack[-1].promotion:
+        return True
+    captures = {}
+    for move in board.legal_moves:
+        if move.drop_piece_type or not board.piece_at(move.to_square):
+            continue
+        captures[move.to_square] = captures.get(move.to_square, 0) + 1
+    return any(count >= 2 for count in captures.values())
+
+
+def reply_spot(past, pv, ply_cap):
+    """本線で、こちらが受けに回る最初の局面と、その本線の受け。"""
+    board = shogi.Board()
+    for usi in past:
+        move = shogi.Move.from_usi(usi)
+        if move not in board.legal_moves:
+            return None
+        board.push(move)
+    prefix = list(past)
+    for usi in list(pv)[: max(0, int(ply_cap))]:
+        try:
+            move = shogi.Move.from_usi(usi)
+        except ValueError:
+            return None
+        if move not in board.legal_moves:
+            return None
+        if reply_position(board):
+            return {"prefix": list(prefix), "answer": usi, "sfen": board.sfen()}
+        board.push(move)
+        prefix.append(usi)
+    return None
+
+
+def pick_suspect(rows, answer):
+    """短く見て本線の受けに近く、本線の手ではないものを一つ。すでに大きく悪い手は捨てる。"""
+    ranked = []
+    for row in rows or []:
+        line = row.get("pv") or []
+        score = row.get("score")
+        if not line or mover_value(score) is None:
+            continue
+        ranked.append((line[0], score))
+    if not ranked:
+        return None
+    ref = next((score for usi, score in ranked if usi == answer), ranked[0][1])
+    ref_value = mover_value(ref)
+    chosen = None
+    chosen_gap = None
+    for usi, score in ranked:
+        if usi == answer:
+            continue
+        value = mover_value(score)
+        if value is None or value <= ref_value - REPLY_GAP:
+            continue
+        gap = max(0, ref_value - value)
+        if chosen is None or gap < chosen_gap:
+            chosen = usi
+            chosen_gap = gap
+    return chosen
+
+
+def move_label(board, usi):
+    try:
+        move = shogi.Move.from_usi(usi)
+    except ValueError:
+        return ""
+    if move not in board.legal_moves:
+        return ""
+    previous = board.move_stack[-1] if board.move_stack else None
+    kif = face(kif_on(board, move))
+    step = {"kif": kif, "to": move.to_square}
+    prior = {"to": previous.to_square} if previous is not None else None
+    return commentary.marked(side_name(board.turn), commentary.sequence_kif(step, prior))
+
+
+def root_label(past, pv):
+    board = shogi.Board()
+    for usi in past:
+        move = shogi.Move.from_usi(usi)
+        if move not in board.legal_moves:
+            return ""
+        board.push(move)
+    if not pv:
+        return ""
+    return move_label(board, pv[0])
+
+
+def threat_label(past, prefix):
+    if len(prefix) <= len(past):
+        return ""
+    board = shogi.Board()
+    for usi in prefix[:-1]:
+        move = shogi.Move.from_usi(usi)
+        if move not in board.legal_moves:
+            return ""
+        board.push(move)
+    return move_label(board, prefix[-1])
+
+
+def reply_sentence(past, rows, plies):
+    """None は受けの局面がない。空は分かれなし。文は受け違い。"""
+    if not rows or not ENGINE.ready:
+        return None
+    pv = list(rows[0].get("pv") or [])
+    spot = reply_spot(past, pv, plies)
+    if not spot:
+        return None
+    short = ENGINE.analyze_many(spot["prefix"], 4, movetime_ms=REPLY_LOOK_MS)
+    suspect = pick_suspect(short, spot["answer"])
+    if not suspect:
+        return ""
+    confirmed = ENGINE.analyze_selected(
+        spot["prefix"], [spot["answer"], suspect], REPLY_CONFIRM_MS
+    )
+    by_usi = {}
+    for row in confirmed:
+        line = row.get("pv") or []
+        if line:
+            by_usi[line[0]] = row
+    correct = by_usi.get(spot["answer"])
+    wrong = by_usi.get(suspect)
+    if not correct or not wrong:
+        return ""
+    correct_value = mover_value(correct.get("score"))
+    wrong_value = mover_value(wrong.get("score"))
+    if correct_value is None or wrong_value is None or wrong_value > correct_value - REPLY_GAP:
+        return ""
+    board = shogi.Board(spot["sfen"])
+    correct_name = move_label(board, spot["answer"])
+    wrong_name = move_label(board, suspect)
+    root = root_label(past, pv)
+    threat = threat_label(past, spot["prefix"])
+    if not correct_name or not wrong_name or not root:
+        return ""
+    follow_board = shogi.Board(spot["sfen"])
+    follow_move = shogi.Move.from_usi(suspect)
+    if follow_move not in follow_board.legal_moves:
+        return ""
+    follow_board.push(follow_move)
+    follow_names = pv_words(follow_board, list((wrong.get("pv") or [])[1:]), 6)
+    follow = "、".join(follow_names)
+    if threat:
+        head = "%sでは、%sには%sと受ける。%sは" % (root, threat, correct_name, wrong_name)
+    else:
+        head = "%sと受ける。%sは" % (correct_name, wrong_name)
+    if follow:
+        body = head + "%sとされて悪くなる。" % follow
+    else:
+        body = head + "悪くなる。"
+    return (
+        "受けの分かれ。%sこれは%sの段落の中に書く。独立した候補にはしない。評価の数字は書かない。"
+        % (body, root)
+    )
+
+
+def restore_candidate(past, rows, count):
+    """受けの局面が無いとき、余った0.5秒で本線の候補を一本足す。"""
+    more = ENGINE.analyze_many(list(past), count, movetime_ms=REPLY_SLOT_MS)
+    have = set()
+    for row in rows or []:
+        line = row.get("pv") or []
+        if line:
+            have.add(line[0])
+    for row in more or []:
+        line = row.get("pv") or []
+        if line and line[0] not in have:
+            return row
+    return None
+
+
+def open_board(past):
+    board = shogi.Board()
+    for usi in past:
+        move = shogi.Move.from_usi(usi)
+        if move not in board.legal_moves:
+            return None
+        board.push(move)
+    return board
+
+
+def depth_plan(limits):
+    """深度2以上は、候補一本分を受けの確認に分けておく。"""
+    count = int(limits["count"])
+    ms = int(limits["ms"])
+    if count >= 3 and ms >= REPLY_SLOT_MS + 500:
+        return count - 1, ms - REPLY_SLOT_MS, True
+    return count, ms, False
+
+
 def depth_facts(past, limits):
     """深度の本数・手数・秒で、この局面の候補を読む。モデルが頼む前に渡す。"""
     import time
 
     started = time.time()
-    text = tool_candidates(
-        list(past),
-        {"count": str(limits["count"]), "plies": str(limits["plies"])},
-        limits,
-    )
-    looked = position_words(list(past), [])
+    past = list(past)
+    plies = int(limits["plies"])
+    main_count, main_ms, reserve = depth_plan(limits)
+    shown_count = main_count
+    shown_ms = main_ms
+    reply = ""
+    if not ENGINE.ready:
+        text = "エンジンがまだ読めない。"
+    else:
+        board = open_board(past)
+        rows = ENGINE.analyze_many(past, main_count, movetime_ms=main_ms) if board is not None else []
+        if reserve and board is not None:
+            found = reply_sentence(past, rows, plies)
+            if found is None:
+                extra = restore_candidate(past, rows, int(limits["count"]))
+                if extra:
+                    rows = list(rows or []) + [extra]
+                    shown_count = int(limits["count"])
+                    shown_ms = int(limits["ms"])
+            elif found:
+                reply = found
+        text = ""
+        if board is not None:
+            text = format_candidate_text(board, past, rows, plies, shown_ms, "この局面")
+        if not text:
+            text = "エンジンが候補を返さなかった。"
+        if reply:
+            text += "\n" + reply
+    looked = position_words(past, [])
     head = " ".join(text.split())[:80]
     print(
         "study depth packet count=%d plies=%d %.3fs %s"
-        % (limits["count"], limits["plies"], time.time() - started, head),
+        % (shown_count, plies, time.time() - started, head),
         flush=True,
     )
-    seconds = second_count(limits["ms"])
     return (
         "深度の設定で、今の局面は先に読んである。候補%d本、読み筋%d手、%s秒。\n%s\n%s\n"
         "同じ局面を同じ本数・同じ手数で candidates し直さなくていい。この局面の look も取り直さなくていい。別の手順が要るときだけ道具を使う。"
-        % (limits["count"], limits["plies"], seconds, text, looked)
+        % (shown_count, plies, second_count(shown_ms), text, looked)
     )
 
 
@@ -2226,8 +2470,10 @@ def fork_opening(query, limits, others=None):
     if query.get("forecast"):
         head = (
             "頼まれ方: 比較\n"
-            "まだ指していない。この局面からありうる手を見比べる。\n"
-            "あなたの手はない。どれがなぜ有力か、またはなぜ別の手より悪いかを、盤上の違いで短く書く。\n"
+            "まだ指していない。この局面の候補を、点数の高い順に一手ずつ書く。手と手のあいだは改行する。\n"
+            "どちらが上かを言うだけの文は書かない。順に並べることで優劣を示す。\n"
+            "各手では、盤上で何が起きるかを書く。\n"
+            "受けの分かれが渡されたときは、その本線の段落の中に書く。独立した候補にしない。\n"
             "主題にしてよいのは、下に挙げる候補手だけ。\n"
             "読み筋の途中に出てくるだけの手を主題にしない。\n"
             "一つの手順をなぞらない。\n"
@@ -2235,8 +2481,10 @@ def fork_opening(query, limits, others=None):
     else:
         head = (
             "頼まれ方: 比較\n"
-            "この分岐で指された手と、同じ局面の他の候補手を見比べる。\n"
-            "あなたの手が、他の候補よりなぜ悪いのか、または悪くないのかを、盤上の違いで短く書く。\n"
+            "この分岐の候補を、点数の高い順に一手ずつ書く。指された手も、その順位の位置に置く。手と手のあいだは改行する。\n"
+            "どちらが上かを言うだけの文は書かない。順に並べることで優劣を示す。\n"
+            "あなたの手がなぜ悪いのか、または悪くないのかは、その手の段落に書く。\n"
+            "受けの分かれが渡されたときは、その本線の段落の中に書く。独立した候補にしない。\n"
             "主題にしてよいのは、指された手と、下に挙げる他の候補手だけ。\n"
             "指されていない手や、読み筋の途中に出てくるだけの手を主題にしない。\n"
             "一つの手順をなぞらない。\n"
@@ -2391,6 +2639,19 @@ def fill_fork(token, query, jobs, limits):
             release_reading(token)
     finally:
         commentary.release_bridge()
+
+
+def commentary_out():
+    """今の局面に、出ている解説か、作りかけがある。"""
+    if not LLM:
+        return False
+    if READING:
+        return True
+    usis = tuple(item["usi"] for item in HISTORY)
+    if NOTE.get("key") == usis and NOTE.get("text"):
+        return True
+    texts = (DEPARTURE or {}).get("texts") or {}
+    return showing_departure() and any(texts.values())
 
 
 def begin_study(force=False):
@@ -3308,11 +3569,17 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if path == "/api/depth":
                     global DEPTH
+                    previous = DEPTH
                     try:
                         DEPTH = min(5, max(1, int(payload.get("value", DEPTH))))
                     except (TypeError, ValueError):
                         DEPTH = 2
-                    if LLM and READING and not BUSY and not STUDY.get("thinking"):
+                    if (
+                        DEPTH > previous
+                        and commentary_out()
+                        and not BUSY
+                        and not STUDY.get("thinking")
+                    ):
                         begin_study(True)
                     else:
                         bump()

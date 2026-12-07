@@ -954,6 +954,7 @@ const DIGIT = {};
   DIGIT[ch] = (index % 9) + 1;
 });
 const SQUARE_NEXT = new Set([..."のへにをはがでと、。．！？ \n\t）」』】歩香桂銀金角飛王玉と杏圭全馬龍竜右左上引寄直成打"]);
+const NUMBER = new Set([..."0123456789０１２３４５６７８９"]);
 const SIGN = new Set([..."+-＋－"]);
 
 function fixSquares(text) {
@@ -964,7 +965,7 @@ function fixSquares(text) {
     const rankNo = DIGIT[body[index + 1]];
     const next = body[index + 2] || "";
     const prev = index ? body[index - 1] : "";
-    if (fileNo && rankNo && !DIGIT[prev] && !SIGN.has(prev) && (!next || SQUARE_NEXT.has(next))) {
+    if (fileNo && rankNo && !NUMBER.has(prev) && !SIGN.has(prev) && (!next || SQUARE_NEXT.has(next))) {
       out += FILE_OUT[fileNo - 1] + RANK_OUT[rankNo - 1];
       index += 1;
       continue;
@@ -983,7 +984,7 @@ function paintMoves(html) {
 }
 
 function paintModel(text) {
-  return paintMoves(paintEvals(text));
+  return paintMoves(paintEvals(text)).replace(/\n/g, "<br>");
 }
 
 function paintEvals(text) {

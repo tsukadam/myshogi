@@ -344,6 +344,59 @@ class Engine:
                 )
             return [rows[key] for key in sorted(rows) if rows[key].get("pv")]
 
+    def analyze_selected(self, moves, usis, movetime_ms):
+        """指定した手だけを、一つの持ち時間で読む。点数は手番側。"""
+        usis = list(dict.fromkeys(usi for usi in usis if usi))
+        if not usis:
+            return []
+        with self.lock:
+            if not self.ready or self.proc is None:
+                return []
+            count = max(1, min(len(usis), 8))
+            chosen = usis[:count]
+            self.halted = False
+            rows = {}
+            try:
+                self._send("setoption name MultiPV value %d" % count)
+                self._send("isready")
+                self._wait("readyok", 30)
+                self._drain()
+                position = "position startpos"
+                if moves:
+                    position += " moves " + " ".join(moves)
+                self._send(position)
+                self._send("go movetime %d searchmoves %s" % (int(movetime_ms), " ".join(chosen)))
+                print(
+                    "engine go slot=%d kind=reply count=%d movetime=%d" % (self.slot, count, int(movetime_ms)),
+                    flush=True,
+                )
+                self.searching = True
+                while True:
+                    line = self._wait_line(int(movetime_ms) / 1000 + 15)
+                    if line is None:
+                        break
+                    if line.startswith("info ") and " score " in line:
+                        parsed = _parse_info(line)
+                        if not parsed:
+                            continue
+                        _multi, score, pv = parsed
+                        if not pv or not score:
+                            continue
+                        rows[pv[0]] = {"score": score, "pv": pv}
+                    if line.startswith("bestmove"):
+                        break
+            except Exception as exc:
+                print("engine reply failed %s" % exc, flush=True)
+            finally:
+                self.searching = False
+                try:
+                    self._send("setoption name MultiPV value 1")
+                    self._send("isready")
+                    self._wait("readyok", 30)
+                except Exception:
+                    pass
+            return [rows[usi] for usi in chosen if usi in rows]
+
     def _read(self):
         for line in self.proc.stdout:
             self.lines.put(line.rstrip("\r\n"))
@@ -641,6 +694,15 @@ class EnginePool:
         eng = self._acquire()
         try:
             return eng.analyze_many(moves, count, movetime_ms)
+        finally:
+            self._release(eng)
+
+    def analyze_selected(self, moves, usis, movetime_ms):
+        if not self.ready:
+            return []
+        eng = self._acquire()
+        try:
+            return eng.analyze_selected(moves, usis, movetime_ms)
         finally:
             self._release(eng)
 
