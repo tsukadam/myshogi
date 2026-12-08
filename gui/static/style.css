@@ -41,7 +41,7 @@ body {
 
 header.topbar {
   display: grid;
-  grid-template-columns: max-content minmax(0, 280px);
+  grid-template-columns: max-content max-content;
   column-gap: 18px;
   align-items: center;
   justify-content: start;
@@ -73,7 +73,15 @@ header.topbar {
   cursor: pointer;
 }
 
-#effort { max-width: 10em; }
+#effort { max-width: 8em; }
+#strength { max-width: 4.8em; }
+
+.top-label {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  white-space: nowrap;
+}
 
 .top-actions select:disabled {
   opacity: 0.4;
@@ -192,7 +200,7 @@ main {
 }
 
 .hand-piece, .square, .thumb,
-.transport button, #new, #gate-go, #branch-play, #llm-ask, #forecast, #ask-send, .promo-card button, .thumb-x {
+.transport button, #new, #gate-go, #branch-play, #engine-start, #llm-ask, #forecast, #ask-send, .promo-card button, .thumb-x {
   border: 0;
   font: inherit;
   font-size: 16px;
@@ -383,7 +391,7 @@ input[type="range"]::-moz-range-thumb {
 
 #ply-range { flex: 1; min-width: 0; }
 
-.transport button, #new, #gate-go, #branch-play, #llm-ask, #forecast, #ask-send, .promo-card button, .thumb-x {
+.transport button, #new, #gate-go, #branch-play, #engine-start, #llm-ask, #forecast, #ask-send, .promo-card button, .thumb-x {
   background: #16233f;
   color: #7ec8ea;
   border: 1px solid #fff;
@@ -550,7 +558,26 @@ input[type="range"]::-moz-range-thumb {
   min-height: 0;
 }
 
-#gate-go[hidden], #branch-play[hidden] { display: none !important; }
+#gate-go[hidden], #branch-play[hidden], #engine-note[hidden] { display: none !important; }
+
+#engine-note {
+  margin: 0 0 8px;
+}
+
+#engine-start {
+  display: inline-block;
+  margin: 0 0 8px;
+}
+
+#engine-start:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+body.holding #engine-note,
+body.holding #engine-note * {
+  pointer-events: auto;
+}
 
 
 .lesson-frame {
@@ -595,6 +622,7 @@ input[type="range"]::-moz-range-thumb {
   min-height: 36px;
 }
 .lesson-dock-face:empty { display: none; }
+.lesson-dock-face:not(:empty):not(.is-cover) { margin-bottom: 8px; }
 .lesson-dock-face.is-cover {
   position: absolute;
   inset: 0;

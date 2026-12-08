@@ -14,6 +14,7 @@
 import copy
 import json
 import re
+import socket
 import threading
 import time
 import uuid
@@ -26,9 +27,9 @@ from shogi.KIF import Exporter
 from shogi.Move import SQUARE_NAMES
 from shogi.Piece import PIECE_JAPANESE_SYMBOLS, PIECE_SYMBOLS
 
-from book import Books, rank_key, shown_value
+from book import Books, decision_moves, main_usis, rank_key, score_key, shown_value
 from candidates import latest_departure, position_id, read_candidates
-from engine import EnginePool
+from engine import EnginePool, _score_cp
 import commentary
 
 ROOT = Path(__file__).resolve().parent
@@ -126,9 +127,19 @@ READING = False
 DEPTH = 2
 BOOK_LIMIT = None
 BOOK_ALWAYS = None
+REPLY_MANUAL = False
+# 強さ。gap は定跡、search は定跡が無い読みの幅。どちらも手番側の点数で、その中の一番低い手。
+# 100点は歩1枚程度。最善は定跡の最上か、無ければ2秒・1本。弱は定跡も読みも1200点。
+STRENGTH_LEVELS = {
+    "best": {"gap": 0, "search": 0, "ms": 2000, "lines": 1},
+    "mid": {"gap": 200, "search": 300, "ms": 1500, "lines": 4},
+    "weak": {"gap": 1200, "search": 1200, "ms": 1000, "lines": 8},
+}
+STRENGTH = "best"
 STUDY_GEN = 0
 ASK_GEN = 0
 ASKING = ""
+STUDY_PLY = None
 NOTE = {"key": (), "text": "", "chat": []}
 DEPTHS = {
     1: {"plies": 4, "count": 2, "ms": 1000, "calls": 4},
@@ -319,6 +330,12 @@ def _state_body(rev):
         "depth": DEPTH,
         "bookLimit": BOOK_LIMIT,
         "bookAlways": BOOK_ALWAYS,
+        "replyManual": REPLY_MANUAL,
+        "strength": STRENGTH,
+        "engine": ENGINE.public(),
+        "studyMoves": list(NOTE["key"]) if LLM else [],
+        "studyText": NOTE["text"] if LLM else "",
+        "studyChat": public_turns(NOTE.get("chat")) if LLM else [],
         "agent": commentary.choice_public(),
         "comment": NOTE["text"] if LLM and NOTE.get("key") == tuple(item["usi"] for item in HISTORY) else "",
         "commentChat": public_turns(NOTE.get("chat")) if LLM and NOTE.get("key") == tuple(item["usi"] for item in HISTORY) else [],
@@ -342,6 +359,8 @@ def save():
                 "depth": DEPTH,
                 "bookLimit": BOOK_LIMIT,
                 "bookAlways": BOOK_ALWAYS,
+                "replyManual": REPLY_MANUAL,
+                "strength": STRENGTH,
                 "log": LOG,
                 "saves": SAVES,
                 "saveSeq": SAVE_SEQ,
@@ -357,8 +376,9 @@ def save():
 
 
 def load():
-    global PLAYER, REV, LLM, DEPTH, BOOK_LIMIT, BOOK_ALWAYS, LOG, SAVES, SAVE_SEQ
+    global PLAYER, REV, LLM, DEPTH, BOOK_LIMIT, BOOK_ALWAYS, REPLY_MANUAL, STRENGTH, LOG, SAVES, SAVE_SEQ
     PLAYER = "sente"
+    STRENGTH = "best"
     REV = 1
     LOG = []
     SAVES = []
@@ -382,6 +402,10 @@ def load():
                 BOOK_LIMIT = None
         if isinstance(saved.get("bookAlways"), bool):
             BOOK_ALWAYS = saved["bookAlways"]
+        if isinstance(saved.get("replyManual"), bool):
+            REPLY_MANUAL = saved["replyManual"]
+        if saved.get("strength") in STRENGTH_LEVELS:
+            STRENGTH = saved["strength"]
         if isinstance(saved.get("saves"), list):
             SAVES = saved["saves"]
         if saved.get("saveSeq"):
@@ -514,6 +538,17 @@ def engine_turn():
     return side_name(BOARD.turn) != PLAYER and not outcome()["over"]
 
 
+def mover_allowed(side):
+    """自動は自分の手番だけ。手動は相手の駒も指せる。"""
+    return side == PLAYER or REPLY_MANUAL
+
+
+def eye_sentence():
+    """解説は、手番が相手でもプレイヤー側から書く。"""
+    name = "先手" if PLAYER == "sente" else "後手"
+    return "目線は%s。手番が相手でも、%sから見てどっちがなぜいいかを書く。" % (name, name)
+
+
 def kif_on(board, move):
     text = Exporter.kif_move_from(move.usi(), board)
     if move.promotion or move.drop_piece_type or "不成" in text:
@@ -591,7 +626,7 @@ def followed_stop(log):
     """最後の自分の手の直前の記録が停止なら、その手ではもう止めない。"""
     for index in range(len(log) - 1, -1, -1):
         event = log[index]
-        if event.get("op") == "move" and event.get("via") == "player":
+        if event.get("op") == "move" and event.get("via") == "player" and event.get("side") == PLAYER:
             return index > 0 and log[index - 1].get("op") == "stop"
     return False
 
@@ -602,7 +637,12 @@ def active_stop(log):
     for event in log:
         if event.get("op") == "stop":
             last = event
-        elif event.get("op") == "move" and event.get("via") == "player" and last is not None:
+        elif (
+            event.get("op") == "move"
+            and event.get("via") == "player"
+            and event.get("side") == PLAYER
+            and last is not None
+        ):
             last = None
     if last is None:
         return None
@@ -625,14 +665,16 @@ def leaving_index(history):
 
 def presenting_stop(history):
     """分岐を出すのは、止めた手がいまの最後の自分の手で、その手が停止の直後ではないとき。"""
+    if REPLY_MANUAL:
+        return False
     if followed_stop(LOG):
         return False
-    fork = latest_departure(history)
+    fork = latest_departure(history, PLAYER)
     return fork is not None and fork == leaving_index(history)
 
 
 def remember_stop(history):
-    fork = latest_departure(history)
+    fork = latest_departure(history, PLAYER)
     if fork is None:
         return
     usi = history[fork]["usi"]
@@ -646,7 +688,7 @@ def focus_of(history):
     """止めると分かっているとき、解説を待たずに出す直前の盤。"""
     if not history or not presenting_stop(history):
         return None
-    fork = latest_departure(history)
+    fork = latest_departure(history, PLAYER)
     if fork is None:
         return None
     board = replay_board(history[:fork])
@@ -669,6 +711,12 @@ def stop_public():
         return {"ply": DEPARTURE.get("ply", len(HISTORY)), "usi": "", "forecast": True}
     stop = active_stop(LOG)
     if not stop:
+        return None
+    history = fold_log(LOG)
+    fork = latest_departure(history, PLAYER)
+    if fork is None or fork != stop.get("ply"):
+        return None
+    if not history or history[fork]["usi"] != stop.get("usi"):
         return None
     return {"ply": stop["ply"], "usi": stop["usi"]}
 
@@ -707,6 +755,8 @@ def annotate(board, moves):
             "usi": move["usi"],
             "kif": Exporter.kif_move_from(move["usi"], board),
             "value": shown_value(move) * view,
+            "scored": move.get("engineValue") is not None,
+            "miss": bool(move.get("engineMiss")),
         }
         for move in ranked
     ]
@@ -740,6 +790,15 @@ def analyze_node(node):
     return info
 
 
+def same_scale(a, b):
+    """点数を比べてよいのは、読み直し同士か、ファイルの値同士だけ。"""
+    if not a or not b:
+        return False
+    if a.get("miss") or b.get("miss"):
+        return False
+    return bool(a.get("scored")) == bool(b.get("scored"))
+
+
 def same_mark(sample, kif):
     mark = sample[:1]
     if mark in ("▲", "△"):
@@ -759,6 +818,8 @@ def judge_text(kif, usi, alts):
             best_kif,
             commentary.sente_phrase(best["value"]),
         )
+    if not same_scale(mine, best):
+        return "%sは定跡にある。本筋は%s。" % (kif, best_kif)
     if mine["value"] == best["value"]:
         return "%sは定跡の本筋。%s。" % (kif, commentary.sente_phrase(mine["value"]))
     if mine["value"] >= best["value"] - BOOK_GAP:
@@ -784,6 +845,8 @@ def plain_judge(kif, usi, alts):
     best_kif = same_mark(kif, best["kif"])
     if mine is None:
         return "%sは定跡に無い。本筋は%s。" % (kif, best_kif)
+    if not same_scale(mine, best):
+        return "%sは定跡にある。本筋は%s。" % (kif, best_kif)
     if mine["value"] == best["value"]:
         return "%sは定跡の本筋。" % kif
     if mine["value"] >= best["value"] - BOOK_GAP:
@@ -827,7 +890,7 @@ def make_study(info, node):
         plain = plain_judge(kif, node[-1], ranked)
     else:
         alts = annotate(board, ranked_moves(board))[:6]
-        judge = "まだ指していません。先手の定跡候補です。"
+        judge = "まだ指していません。"
         plain = judge
     shown = shogi.Board()
     for item in HISTORY:
@@ -868,23 +931,92 @@ def make_study(info, node):
     }
 
 
-def respond():
-    chosen = BOOK.best(ranked_moves(BOARD))
+def pick_within(scored, gap):
+    """点数の高い順から、gap 以内で一番低い手を返す。gap が 0 なら最上。"""
+    best_first = []
+    seen = set()
+    for item in sorted(scored, key=lambda item: item["cp"], reverse=True):
+        if item["usi"] in seen:
+            continue
+        seen.add(item["usi"])
+        best_first.append(item)
+    if not best_first:
+        return None
+    if gap <= 0:
+        return best_first[0]["usi"]
+    floor = best_first[0]["cp"] - int(gap)
+    window = [item for item in best_first if item["cp"] >= floor]
+    return window[-1]["usi"]
+
+
+def book_scored(moves):
+    """定跡手を手番側の点数にする。最上と尺度が違う手は含めない。"""
+    return [{"usi": move["usi"], "cp": shown_value(move)} for move in decision_moves(moves)]
+
+
+def legal_usi(usi):
+    try:
+        return shogi.Move.from_usi(usi) in BOARD.legal_moves
+    except ValueError:
+        return False
+
+
+def search_move(level):
+    """定跡が無いときの応手。最善は2秒・1本。それ以外は読みの幅の中の一番低い手。"""
+    node = [item["usi"] for item in HISTORY]
+    if level["search"] <= 0 or level["lines"] <= 1:
+        info = analyze_node(tuple(node))
+        best = info.get("best") if info else None
+        return best if best and legal_usi(best) else None
+    rows = ENGINE.analyze_many(node, level["lines"], level["ms"]) if ENGINE.ready else []
+    scored = []
+    for row in rows:
+        pv = row.get("pv") or []
+        score = row.get("score")
+        if not pv or not score:
+            continue
+        usi = pv[0]
+        if not legal_usi(usi):
+            continue
+        scored.append({"usi": usi, "cp": _score_cp(score)})
+    chosen = pick_within(scored, level["search"])
     if chosen:
-        apply_move(chosen["usi"], "book")
+        return chosen
+    info = analyze_node(tuple(node))
+    best = info.get("best") if info else None
+    return best if best and legal_usi(best) else None
+
+
+def reply_due():
+    """自動の応手を今指すとき。相手番で、分岐の停止中ではない。"""
+    return (
+        engine_turn()
+        and not REPLY_MANUAL
+        and (not HISTORY or HISTORY[-1].get("via") == "player")
+        and not presenting_stop(HISTORY)
+    )
+
+
+def respond():
+    level = STRENGTH_LEVELS.get(STRENGTH, STRENGTH_LEVELS["best"])
+    moves = ranked_moves(BOARD)
+    if level["gap"] <= 0:
+        chosen = BOOK.best(moves)
+        usi = chosen["usi"] if chosen else None
+    else:
+        usi = pick_within(book_scored(moves), level["gap"])
+    if usi:
+        apply_move(usi, "book")
         return
-    info = analyze_node(tuple(item["usi"] for item in HISTORY))
-    if not info or not info.get("best"):
-        return
-    move = shogi.Move.from_usi(info["best"])
-    if move in BOARD.legal_moves:
-        apply_move(info["best"], "eval")
+    usi = search_move(level)
+    if usi:
+        apply_move(usi, "eval")
 
 
 def fast_study():
     global STUDY
     STUDY = make_study(None, node_moves())
-    if engine_turn():
+    if engine_turn() and not REPLY_MANUAL:
         STUDY["thinking"] = True
         who = "先手" if BOARD.turn == shogi.BLACK else "後手"
         STUDY["reply"] = who + "を読んでいます"
@@ -893,7 +1025,7 @@ def fast_study():
 
 def kick(notify=True):
     """局面が変わった直後。盤は先に出し、解説と分岐は文が揃ってから出す。"""
-    global REPLY_GEN, FORECAST_GEN, FORECASTING, BUSY, READING, DEPARTURE, DEPARTURE_KEY, SAVED_DEPARTURE, SAVED_KEY, FOCUS, STUDY_GEN, LLM, ASK_GEN, ASKING
+    global REPLY_GEN, FORECAST_GEN, FORECASTING, BUSY, READING, DEPARTURE, DEPARTURE_KEY, SAVED_DEPARTURE, SAVED_KEY, FOCUS, STUDY_GEN, LLM, ASK_GEN, ASKING, STUDY_PLY
     LLM = False
     REPLY_GEN += 1
     FORECAST_GEN += 1
@@ -903,8 +1035,10 @@ def kick(notify=True):
     STUDY_GEN += 1
     ASK_GEN += 1
     ASKING = ""
+    STUDY_PLY = None
     generation = REPLY_GEN
     commentary.halt_study()
+    cancel_arrows()
     ENGINE.stop_searches()
     BUSY = True
     READING = True
@@ -923,11 +1057,7 @@ def resolve(generation, notify=True):
         with LOCK:
             if generation != REPLY_GEN:
                 return
-            if (
-                engine_turn()
-                and (not HISTORY or HISTORY[-1].get("via") == "player")
-                and not presenting_stop(HISTORY)
-            ):
+            if reply_due():
                 respond()
             if generation != REPLY_GEN:
                 return
@@ -960,6 +1090,7 @@ def resolve(generation, notify=True):
                 apply_kept_commentary()
                 READING = False
                 bump()
+        schedule_arrows()
     except Exception as exc:
         print("resolve failed: %s" % exc)
         with LOCK:
@@ -970,6 +1101,7 @@ def resolve(generation, notify=True):
                 if STUDY.get("thinking"):
                     STUDY["thinking"] = False
                 bump()
+        schedule_arrows()
 
 
 def apply_kept_commentary():
@@ -1005,13 +1137,26 @@ def apply_kept_commentary():
         pass
 
 
+def begin_engine():
+    """ボタンから起動する。応手が止まっていたら、起動できたあとでその手を指す。"""
+    already = ENGINE.ready
+    if not already:
+        ENGINE.start()
+    kicked = False
+    with LOCK:
+        if ENGINE.ready and not already and not BUSY and reply_due():
+            kick(notify=False)
+            kicked = True
+        elif not kicked:
+            bump()
+    if not kicked:
+        schedule_arrows()
+    return kicked
+
+
 def refresh_study():
     global STUDY
-    if (
-        engine_turn()
-        and (not HISTORY or HISTORY[-1]["via"] == "player")
-        and not presenting_stop(HISTORY)
-    ):
+    if reply_due():
         respond()
     node = node_moves()
     info = None if outcome()["over"] and not node else analyze_node(node)
@@ -1126,7 +1271,7 @@ def adopt_diverged(prefix, usi):
         if move not in board.legal_moves:
             raise ValueError("illegal")
         side = side_name(board.turn)
-        if index == len(sequence) - 1 and side != PLAYER:
+        if index == len(sequence) - 1 and not mover_allowed(side):
             raise ValueError("turn")
         kif = face(kif_on(board, move))
         board.push(move)
@@ -1174,7 +1319,7 @@ def do_play_at(ply, usi, prefix=None):
     move = shogi.Move.from_usi(usi)
     if move not in board.legal_moves:
         raise ValueError("illegal")
-    if side_name(board.turn) != PLAYER:
+    if not mover_allowed(side_name(board.turn)):
         raise ValueError("turn")
     remember_latest(ply)
     stop = active_stop(LOG)
@@ -1198,7 +1343,7 @@ def do_move(usi):
     if outcome()["over"]:
         raise ValueError("over")
     reject_if_busy()
-    if side_name(BOARD.turn) != PLAYER:
+    if not mover_allowed(side_name(BOARD.turn)):
         raise ValueError("turn")
     seal_forecast_play(len(HISTORY), usi)
     apply_move(usi, "player")
@@ -1243,6 +1388,8 @@ def play_frames(usis):
             "positionId": position_id(played),
         }
     ]
+    if not BOOK.moves_for(board):
+        note_arrow_line(played)
     for usi in usis:
         move = shogi.Move.from_usi(usi)
         if move not in board.legal_moves:
@@ -1260,20 +1407,177 @@ def play_frames(usis):
         frame["marks"] = marks_of(board)
         frame["positionId"] = position_id(played)
         frames.append(frame)
+        if not BOOK.moves_for(board):
+            note_arrow_line(played)
     return frames
 
 
+ARROW_LINES = 5
+ARROW_MS = 2000
+ARROW_CACHE = {}
+ARROW_LOCK = threading.Lock()
+ARROW_GEN = 0
+ARROW_RUNNING = False
+ARROW_PENDING = False
+ARROW_EXTRA = []
+
+
 def marks_of(board, moves=None):
-    """この局面の定跡手を、評価の高い順に全部返す。表示数は画面側で切る。"""
+    """矢印の手。定跡があればそれだけ、無ければ読みの上位。表示数は画面側で切る。"""
     if moves is None:
         moves = cached_moves(board)
+    if moves:
+        found = []
+        for item in annotate(board, moves):
+            mark = mark_of(item["usi"])
+            mark["kif"] = face(item["kif"])
+            mark["value"] = item["value"]
+            found.append(mark)
+        return found
+    key = score_key(board)
+    with ARROW_LOCK:
+        cached = ARROW_CACHE.get(key)
+    return list(cached) if cached else []
+
+
+def arrow_rows(board, rows):
+    """読みの上位を、定跡の矢印と同じ形にする。点数は先手から見た値。"""
+    view = 1 if board.turn == shogi.BLACK else -1
     found = []
-    for item in annotate(board, moves):
-        mark = mark_of(item["usi"])
-        mark["kif"] = face(item["kif"])
-        mark["value"] = item["value"]
+    seen = set()
+    for row in rows or []:
+        pv = row.get("pv") or []
+        score = row.get("score")
+        if not pv or not score:
+            continue
+        usi = pv[0]
+        if usi in seen:
+            continue
+        try:
+            move = shogi.Move.from_usi(usi)
+        except ValueError:
+            continue
+        if move not in board.legal_moves:
+            continue
+        seen.add(usi)
+        mark = mark_of(usi)
+        mark["kif"] = face(kif_on(board, move))
+        mark["value"] = _score_cp(score) * view
         found.append(mark)
+        if len(found) >= ARROW_LINES:
+            break
     return found
+
+
+def arrow_target():
+    """定跡が無く、まだ矢印を読んでいない局面。いまの局面を先にする。"""
+    with LOCK:
+        line = [item["usi"] for item in HISTORY]
+    for index in range(len(line), -1, -1):
+        usis = line[:index]
+        board = shogi.Board()
+        broken = False
+        for usi in usis:
+            move = shogi.Move.from_usi(usi)
+            if move not in board.legal_moves:
+                broken = True
+                break
+            board.push(move)
+        if broken or BOOK.moves_for(board):
+            continue
+        key = score_key(board)
+        with ARROW_LOCK:
+            if key in ARROW_CACHE:
+                continue
+        return key, usis
+    with ARROW_LOCK:
+        extras = list(ARROW_EXTRA)
+    for usis in reversed(extras):
+        board = shogi.Board()
+        broken = False
+        for usi in usis:
+            move = shogi.Move.from_usi(usi)
+            if move not in board.legal_moves:
+                broken = True
+                break
+            board.push(move)
+        if broken or BOOK.moves_for(board):
+            continue
+        key = score_key(board)
+        with ARROW_LOCK:
+            if key in ARROW_CACHE:
+                continue
+        return key, list(usis)
+    return None
+
+
+def note_arrow_line(usis):
+    """分岐の手順で、定跡が無い局面を矢印の待ち行列へ足す。"""
+    item = tuple(usis)
+    with ARROW_LOCK:
+        if item in ARROW_EXTRA:
+            return
+        ARROW_EXTRA.append(item)
+        if len(ARROW_EXTRA) > 40:
+            del ARROW_EXTRA[:-40]
+
+
+def cancel_arrows():
+    """指し手で読みを止めた結果は矢印に残さない。"""
+    global ARROW_GEN
+    with ARROW_LOCK:
+        ARROW_GEN += 1
+        ARROW_EXTRA.clear()
+
+
+def schedule_arrows():
+    """定跡の無い局面の矢印を、応手のあとで一本ずつ読む。"""
+    global ARROW_RUNNING, ARROW_PENDING
+    with ARROW_LOCK:
+        if ARROW_RUNNING:
+            ARROW_PENDING = True
+            return
+        ARROW_RUNNING = True
+        ARROW_PENDING = False
+    threading.Thread(target=fill_arrows, daemon=True).start()
+
+
+def fill_arrows():
+    global ARROW_RUNNING, ARROW_PENDING
+    try:
+        while True:
+            with ARROW_LOCK:
+                generation = ARROW_GEN
+            with LOCK:
+                busy = BUSY
+            if busy or not ENGINE.ready:
+                return
+            target = arrow_target()
+            if target is None:
+                return
+            key, usis = target
+            board = shogi.Board()
+            for usi in usis:
+                board.push(shogi.Move.from_usi(usi))
+            try:
+                rows = ENGINE.analyze_many(usis, ARROW_LINES, ARROW_MS)
+                marks = arrow_rows(board, rows)
+            except Exception as exc:
+                print("arrow search failed: %s" % exc, flush=True)
+                return
+            with ARROW_LOCK:
+                if generation != ARROW_GEN:
+                    return
+                ARROW_CACHE[key] = marks
+            if marks:
+                bump()
+    finally:
+        with ARROW_LOCK:
+            ARROW_RUNNING = False
+            pending = ARROW_PENDING and ENGINE.ready
+            ARROW_PENDING = False
+        if pending:
+            schedule_arrows()
 
 
 def face(kif):
@@ -1290,8 +1594,8 @@ def stem_of(kif):
 
 
 def gate_sentence(alts, side):
-    best = alts[0]["value"]
-    named = [item for item in alts if item["value"] == best][:2]
+    best = alts[0]
+    named = [item for item in alts if item["value"] == best["value"] and same_scale(item, best)][:2]
     return "定跡では%sです。" % "か".join(
         commentary.marked(side, face(item["kif"])) for item in named
     )
@@ -1914,7 +2218,7 @@ def position_words(past, tokens):
     if err:
         return err
     side = "先手" if board.turn == shogi.BLACK else "後手"
-    alts = annotate(board, ranked_moves(board))
+    alts = annotate(board, decision_moves(ranked_moves(board)))
     if alts:
         book = "定跡の手は" + "、".join(
             "%sが%s" % (
@@ -2467,6 +2771,18 @@ def fork_opening(query, limits, others=None):
             + "\n".join(reads)
             + "\n"
         )
+    side_now = "sente"
+    board = shogi.Board()
+    for usi in past:
+        move = shogi.Move.from_usi(usi)
+        if move not in board.legal_moves:
+            break
+        board.push(move)
+        side_now = side_name(board.turn)
+    opponent = side_now != PLAYER
+    eye = eye_sentence() + "\n"
+    if opponent:
+        eye += "今の手番は相手である。候補は相手の手である。相手が得をする順は、プレイヤーの損として書く。\n"
     if query.get("forecast"):
         head = (
             "頼まれ方: 比較\n"
@@ -2477,6 +2793,7 @@ def fork_opening(query, limits, others=None):
             "主題にしてよいのは、下に挙げる候補手だけ。\n"
             "読み筋の途中に出てくるだけの手を主題にしない。\n"
             "一つの手順をなぞらない。\n"
+            + eye
         )
     else:
         head = (
@@ -2488,6 +2805,7 @@ def fork_opening(query, limits, others=None):
             "主題にしてよいのは、指された手と、下に挙げる他の候補手だけ。\n"
             "指されていない手や、読み筋の途中に出てくるだけの手を主題にしない。\n"
             "一つの手順をなぞらない。\n"
+            + eye
         )
     return head + body + "\n" + read_block + ("他の候補手は%s。\n" % listed) + limit_sentence(limits)
 
@@ -2513,9 +2831,10 @@ def position_brief(usis, limits):
     return (
         "頼まれ方: 局面\n"
         "最後の手と今の局面について、どっちがなぜいいかを書く。手順はなぞらない。\n"
+        "%s\n"
         "開始局面から%s。今の手番は%s。\n"
         "道具の起点は開始局面。空の look が開始局面。指した手を後ろに並べると、その局面。\n%s"
-    ) % (played, turn, limit_sentence(limits))
+    ) % (eye_sentence(), played, turn, limit_sentence(limits))
 
 
 def public_turns(items):
@@ -2647,25 +2966,41 @@ def commentary_out():
         return False
     if READING:
         return True
-    usis = tuple(item["usi"] for item in HISTORY)
+    usis = tuple(line_at(STUDY_PLY))
     if NOTE.get("key") == usis and NOTE.get("text"):
         return True
     texts = (DEPARTURE or {}).get("texts") or {}
     return showing_departure() and any(texts.values())
 
 
-def begin_study(force=False):
+def line_at(ply):
+    """見た手数までの指し手。ply が無ければ、いまの局面。"""
+    usis = [item["usi"] for item in HISTORY]
+    if ply is None:
+        return usis
+    try:
+        ply = int(ply)
+    except (TypeError, ValueError):
+        return usis
+    if ply < 0 or ply > len(usis):
+        return usis
+    return usis[:ply]
+
+
+def begin_study(force=False, ply="keep"):
     """オンのあいだ、今の局面の解説を作る。定跡の中でも、外れたあとでも。"""
-    global READING, STUDY_GEN, FOCUS, ASK_GEN, ASKING
+    global READING, STUDY_GEN, FOCUS, ASK_GEN, ASKING, STUDY_PLY
+    if ply != "keep":
+        STUDY_PLY = ply
     STUDY_GEN += 1
     ASK_GEN += 1
     ASKING = ""
     token = STUDY_GEN
-    usis = [item["usi"] for item in HISTORY]
+    usis = line_at(None if STUDY_PLY is None else STUDY_PLY)
     query = None
     jobs = []
     ready = False
-    if showing_departure() and DEPARTURE.get("query"):
+    if STUDY_PLY is None and showing_departure() and DEPARTURE.get("query"):
         query = fork_query()
         for item in DEPARTURE.get("branches") or []:
             jobs.append((item["id"], str(item.get("title") or "").replace("\n", "")))
@@ -2728,9 +3063,30 @@ def departure_open():
     return showing_departure() and bool(DEPARTURE.get("query"))
 
 
-def ask_job(view, question):
+def ask_job(view, question, ply=None):
     """質問を会話へ足し、解説と同じ土台を返す。無ければ None。"""
     limits = depth_limits()
+    if view in ("live", "ply"):
+        usis = line_at(ply if view == "ply" else None)
+        key = tuple(usis)
+        if NOTE.get("key") != key:
+            NOTE["key"] = key
+            NOTE["text"] = ""
+            NOTE["chat"] = []
+        essay = NOTE.get("text") or ""
+        chat = NOTE.setdefault("chat", [])
+        chat.append({"role": "user", "text": question})
+        base = position_brief(usis, limits)
+        if not essay:
+            base += "まだ解説本文はない。送られた質問に、この局面の事実で答える。新しい比較は書かない。\n"
+        return {
+            "chat": chat,
+            "essay": essay,
+            "base": base,
+            "past": [],
+            "depth": list(usis),
+            "limits": limits,
+        }
     if departure_open():
         query = fork_query()
         jobs = [
@@ -2746,31 +3102,17 @@ def ask_job(view, question):
             key = view
             if not any(item_id == view for item_id, _title in jobs):
                 return None
-        if not essay:
-            return None
         chat = DEPARTURE.setdefault("chats", {}).setdefault(key, [])
         chat.append({"role": "user", "text": question})
         base = fork_opening(query, limits, [title for item_id, title in jobs if item_id != "yours"])
+        if not essay:
+            base += "まだ解説本文はない。送られた質問に、この分岐の事実で答える。新しい比較は書かない。\n"
         if view != "base":
             title = next((title for item_id, title in jobs if item_id == view), view)
             base += "\n今の質問は「%s」の解説についてである。\n" % title
         past = list(query.get("past") or [])
         return {"chat": chat, "essay": essay, "base": base, "past": past, "depth": past, "limits": limits}
-    if view != "live":
-        return None
-    usis = tuple(item["usi"] for item in HISTORY)
-    if NOTE.get("key") != usis or not NOTE.get("text"):
-        return None
-    chat = NOTE.setdefault("chat", [])
-    chat.append({"role": "user", "text": question})
-    return {
-        "chat": chat,
-        "essay": NOTE["text"],
-        "base": position_brief(list(usis), limits),
-        "past": [],
-        "depth": list(usis),
-        "limits": limits,
-    }
+    return None
 
 
 def run_ask(token, job):
@@ -2805,9 +3147,9 @@ def run_ask(token, job):
         commentary.release_bridge()
 
 
-def begin_ask(view, question):
-    """今の解説へ質問を足す。生成中や応手中は受けない。"""
-    global ASKING, ASK_GEN
+def begin_ask(view, question, ply=None):
+    """今の解説へ質問を足す。生成中や応手中は受けない。解説が無くても、事実を取ってから答える。"""
+    global ASKING, ASK_GEN, LLM, STUDY_PLY
     if ASKING or READING or BUSY or STUDY.get("thinking"):
         return False
     question = str(question or "").strip()
@@ -2815,9 +3157,14 @@ def begin_ask(view, question):
         return False
     if len(question) > 4000:
         question = question[:4000]
-    job = ask_job(view, question)
+    if view == "ply":
+        STUDY_PLY = ply
+    elif view == "live":
+        STUDY_PLY = None
+    job = ask_job(view, question, ply)
     if not job:
         return False
+    LLM = True
     ASK_GEN += 1
     ASKING = view
     token = ASK_GEN
@@ -2826,11 +3173,11 @@ def begin_ask(view, question):
     return True
 
 
-def start_llm_text():
+def start_llm_text(ply=None):
     """解説をオンにしたとき、今の局面から作り直す。エンジンの応手中は、応手が終わってから。"""
     if BUSY or STUDY.get("thinking"):
         return False
-    return begin_study(True)
+    return begin_study(True, ply)
 
 
 def stop_llm():
@@ -2839,10 +3186,12 @@ def stop_llm():
     LLM = False
     STUDY_GEN += 1
     commentary.halt_study()
+    cancel_arrows()
     ENGINE.stop_searches()
     READING = False
     FOCUS = None
     bump()
+    schedule_arrows()
 
 
 def write_branch_text(branch):
@@ -3195,7 +3544,7 @@ def stop_package(past, candidate, deep, actual=None):
 def departure_view(history):
     """この手順の分岐。途中の世代では呼ばれても、公開は resolve が世代を見てから行う。"""
     try:
-        index = latest_departure(history)
+        index = latest_departure(history, PLAYER)
         if index is None:
             return None
         past = [item["usi"] for item in history[:index]]
@@ -3296,7 +3645,7 @@ def begin_forecast(ply=None):
         if move not in board.legal_moves:
             return False
         board.push(move)
-    if side_name(board.turn) != PLAYER or not any(True for _move in board.legal_moves):
+    if not mover_allowed(side_name(board.turn)) or not any(True for _move in board.legal_moves):
         return False
     if DEPARTURE is not None and not DEPARTURE.get("forecast"):
         SAVED_DEPARTURE = DEPARTURE
@@ -3366,12 +3715,9 @@ def preview_move(usi):
     move = shogi.Move.from_usi(usi)
     if move not in BOARD.legal_moves:
         raise ValueError("illegal")
-    alts = annotate(BOARD, ranked_moves(BOARD))
-    if alts:
-        mine = next((item for item in alts if item["usi"] == usi), None)
-        best = alts[0]
-        if mine and mine["value"] == best["value"]:
-            return {"leave": False}
+    moves = ranked_moves(BOARD)
+    if usi in main_usis(moves):
+        return {"leave": False}
     return present_stop(stop_package([item["usi"] for item in HISTORY], usi, False))
 
 
@@ -3489,6 +3835,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "jsonが読めません"}, 400)
             return
         try:
+            if path == "/api/engine":
+                begin_engine()
+                self.send_json(state())
+                return
             if path == "/api/explain":
                 usi = str(payload.get("usi", "")).strip()
                 if not usi:
@@ -3508,13 +3858,10 @@ class Handler(BaseHTTPRequestHandler):
                     if move not in BOARD.legal_moves:
                         raise ValueError("illegal")
                     past = [item["usi"] for item in HISTORY]
-                    alts = annotate(BOARD, ranked_moves(BOARD))
-                if alts:
-                    mine = next((item for item in alts if item["usi"] == usi), None)
-                    best = alts[0]
-                    if mine and mine["value"] == best["value"]:
-                        self.send_json({"leave": False})
-                        return
+                    moves = ranked_moves(BOARD)
+                if usi in main_usis(moves):
+                    self.send_json({"leave": False})
+                    return
                 self.send_json(present_stop(stop_package(past, usi, False)))
                 return
             if path == "/api/line":
@@ -3535,7 +3882,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with LOCK:
                 if path == "/api/ask":
-                    begin_ask(str(payload.get("view") or ""), payload.get("text") or "")
+                    begin_ask(
+                        str(payload.get("view") or ""),
+                        payload.get("text") or "",
+                        payload.get("ply"),
+                    )
                     self.send_json(state())
                     return
                 if path == "/api/forecast":
@@ -3549,14 +3900,14 @@ class Handler(BaseHTTPRequestHandler):
                     global LLM
                     if bool(payload.get("on", True)):
                         LLM = True
-                        if not start_llm_text():
+                        if not start_llm_text(payload.get("ply")):
                             bump()
                     else:
                         stop_llm()
                     self.send_json(state())
                     return
                 if path == "/api/view":
-                    global BOOK_LIMIT, BOOK_ALWAYS
+                    global BOOK_LIMIT, BOOK_ALWAYS, REPLY_MANUAL, STRENGTH
                     if payload.get("bookLimit") is not None:
                         try:
                             BOOK_LIMIT = min(5, max(1, int(payload.get("bookLimit"))))
@@ -3564,6 +3915,10 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                     if isinstance(payload.get("bookAlways"), bool):
                         BOOK_ALWAYS = payload.get("bookAlways")
+                    if isinstance(payload.get("replyManual"), bool):
+                        REPLY_MANUAL = payload.get("replyManual")
+                    if payload.get("strength") in STRENGTH_LEVELS:
+                        STRENGTH = payload.get("strength")
                     bump()
                     self.send_json(state())
                     return
@@ -3747,16 +4102,31 @@ def boot():
         kick(notify=False)
 
 
+class BoardServer(ThreadingHTTPServer):
+    """同じポートの二重起動を受け付けない。再利用を許すと Windows では排他と衝突して起動できない。"""
+
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def main():
     global BUSY, READING, HTTPD
     load()
+    try:
+        server = BoardServer((HOST, PORT), Handler)
+    except OSError:
+        print("board already open http://%s:%s/" % (HOST, PORT), flush=True)
+        return
+    HTTPD = server
     BUSY = True
     READING = True
     threading.Thread(target=commentary.load_catalog, daemon=True).start()
     threading.Thread(target=boot, daemon=True).start()
     threading.Thread(target=watch_clients, daemon=True).start()
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    HTTPD = server
     print("board http://%s:%s/" % (HOST, PORT), flush=True)
     try:
         server.serve_forever()

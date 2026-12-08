@@ -1259,7 +1259,10 @@ def question_brief(base, essay, chat):
     if prior and prior[-1].get("role") == "user":
         question = prior[-1].get("text") or ""
         prior = prior[:-1]
-    lines = ["解説: %s" % fix_squares(essay or "")]
+    if (essay or "").strip():
+        lines = ["解説: %s" % fix_squares(essay)]
+    else:
+        lines = ["解説: まだ無い。質問には、局面の事実で答える。"]
     for item in prior:
         who = "質問" if item.get("role") == "user" else "答え"
         said = item.get("text") or ""

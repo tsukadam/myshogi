@@ -63,6 +63,29 @@ def shown_value(move):
     return int(move["value"])
 
 
+def decision_moves(moves):
+    """順位に使う手。最上に読み直しがあればそれだけ、無ければファイルの値。読めなかった手は除く。"""
+    ranked = sorted(moves, key=rank_key, reverse=True)
+    if not ranked:
+        return []
+    if ranked[0].get("engineValue") is not None:
+        return [move for move in ranked if move.get("engineValue") is not None]
+    return [
+        move
+        for move in ranked
+        if move.get("engineValue") is None and not move.get("engineMiss")
+    ]
+
+
+def main_usis(moves):
+    """一位の点数と一致する手。読み直した点数とファイルの値は混ぜない。"""
+    pool = decision_moves(moves)
+    if not pool:
+        return set()
+    top = shown_value(pool[0])
+    return {move["usi"] for move in pool if shown_value(move) == top}
+
+
 def flip_sq(sq):
     return FILES[8 - FILES.index(sq[0])] + RANKS[8 - RANKS.index(sq[1])]
 

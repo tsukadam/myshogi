@@ -33,6 +33,13 @@ PROCESS_LIMIT_MB = 2048
 RESERVE_MB = 4096
 HASH_CAP_MB = 256
 MAX_ENGINES = 2
+MISSING_PROBLEM = "エンジンの場所が設定されていません。定跡の外では応手できません。"
+START_PROBLEM = "エンジンを起動できませんでした。定跡の外では応手できません。"
+
+
+def memory_problem(phys):
+    """空きが足りないときの画面文言。パスは出さない。"""
+    return "空きメモリが%dMBしかなく、エンジンを起動できません。定跡の外では応手できません。" % int(phys)
 
 
 def memory_mb():
@@ -578,46 +585,72 @@ class EnginePool:
         self.engines = []
         self.free = queue.Queue()
         self.ready = False
+        self.problem = ""
         self.gate = threading.Lock()
+        self.start_lock = threading.Lock()
         self._slot = 0
         self.guard = None
         self.hash_mb = 0
 
+    def public(self):
+        """画面へ出す起動状態。起動を試す前は文言を空にする。"""
+        if self.ready:
+            return {"ready": True, "problem": ""}
+        return {"ready": False, "problem": self.problem or ""}
+
     def start(self):
-        plan = plan_engines(self.wanted)
-        self.hash_mb = plan["hash"]
-        print(
-            "engine memory phys=%dMB commit=%dMB engines=%d hash=%dMB"
-            % (plan["phys"], plan["commit"], plan["count"], plan["hash"]),
-            flush=True,
-        )
-        if plan["count"] <= 0:
-            print("engine skipped: 空きメモリが %dMB を下回る" % RESERVE_MB, flush=True)
-            self.ready = False
-            return
-        try:
-            self.guard = EngineGuard(plan["count"])
-        except OSError as exc:
-            print("engine guard failed: %s" % exc, flush=True)
-            self.ready = False
-            return
-        self.minimum = plan["count"]
-        self.maximum = plan["count"]
-        self.engines = [Engine(slot=index) for index in range(plan["count"])]
-        self._slot = plan["count"]
-        threads = []
-        for eng in self.engines:
-            thread = threading.Thread(target=self._start_one, args=(eng, True), daemon=True)
-            thread.start()
-            threads.append(thread)
-        for thread in threads:
-            thread.join()
-        self.ready = not self.free.empty()
-        print("engine pool ready=%d" % self.free.qsize(), flush=True)
+        """未起動なら起動する。足りないときは文言だけ残し、繰り返し起動はしない。"""
+        with self.start_lock:
+            if self.ready:
+                self.problem = ""
+                return
+            self.close()
+            plan = plan_engines(self.wanted)
+            self.hash_mb = plan["hash"]
+            print(
+                "engine memory phys=%dMB commit=%dMB engines=%d hash=%dMB"
+                % (plan["phys"], plan["commit"], plan["count"], plan["hash"]),
+                flush=True,
+            )
+            if plan["count"] <= 0:
+                self.problem = memory_problem(plan["phys"])
+                print("engine skipped: 空きメモリが %dMB を下回る" % RESERVE_MB, flush=True)
+                self.ready = False
+                return
+            try:
+                self.guard = EngineGuard(plan["count"])
+            except OSError as exc:
+                self.problem = START_PROBLEM
+                print("engine guard failed: %s" % exc, flush=True)
+                self.ready = False
+                return
+            self.minimum = plan["count"]
+            self.maximum = plan["count"]
+            self.engines = [Engine(slot=index) for index in range(plan["count"])]
+            self._slot = plan["count"]
+            threads = []
+            for eng in self.engines:
+                thread = threading.Thread(target=self._start_one, args=(eng, True), daemon=True)
+                thread.start()
+                threads.append(thread)
+            for thread in threads:
+                thread.join()
+            self.ready = not self.free.empty()
+            if self.ready:
+                self.problem = ""
+            else:
+                if not self.problem:
+                    self.problem = START_PROBLEM
+                self.close()
+            print("engine pool ready=%d" % self.free.qsize(), flush=True)
 
     def _start_one(self, eng, park):
         try:
             eng.start(self.hash_mb, 8, self.guard)
+        except FileNotFoundError as exc:
+            self.problem = MISSING_PROBLEM
+            print("engine slot=%d failed: %s" % (eng.slot, exc), flush=True)
+            return
         except Exception as exc:
             print("engine slot=%d failed: %s" % (eng.slot, exc), flush=True)
             return
@@ -665,6 +698,11 @@ class EnginePool:
             except Exception:
                 pass
         self.engines = []
+        while True:
+            try:
+                self.free.get_nowait()
+            except queue.Empty:
+                break
         guard = self.guard
         self.guard = None
         if guard is not None:

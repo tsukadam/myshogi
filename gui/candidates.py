@@ -7,7 +7,7 @@ import shogi
 from shogi.KIF import Exporter
 from shogi.Move import SQUARE_NAMES
 
-from book import Books
+from book import Books, main_usis, rank_key, shown_value
 
 BOOK = Books()
 
@@ -35,16 +35,19 @@ def _face(kif):
 
 
 def read_candidates(usis):
-    """この局面で今から指せる定跡手だけ。過去の局面の手は含めない。"""
+    """この局面で今から指せる定跡手だけ。過去の局面の手は含めない。
+
+    一位は盤の矢印と同じで、読み直しの点数があればそれを使う。
+    """
     board = _board(usis)
-    found = BOOK.moves_for(board)
-    ranked = sorted(found, key=lambda move: (-move["value"], -move["depth"]))
+    found = BOOK.apply_engine_scores(board, BOOK.moves_for(board))
     view = 1 if board.turn == shogi.BLACK else -1
     side = "sente" if board.turn == shogi.BLACK else "gote"
-    best = ranked[0]["value"] * view if ranked else None
+    ranked = sorted(found, key=rank_key, reverse=True)
+    best = main_usis(found)
     candidates = []
     for move in ranked:
-        value = move["value"] * view
+        value = shown_value(move) * view
         parsed = shogi.Move.from_usi(move["usi"])
         target = SQUARE_NAMES[parsed.to_square]
         origin = None if parsed.drop_piece_type else SQUARE_NAMES[parsed.from_square]
@@ -56,7 +59,7 @@ def read_candidates(usis):
                 "from": origin,
                 "to": target,
                 "value": value,
-                "best": value == best,
+                "best": move["usi"] in best,
             }
         )
     return candidates
@@ -71,17 +74,21 @@ def notice_for(candidates):
     return "定跡では%sです。" % "か".join(marked(item["side"], item["kif"]) for item in bests)
 
 
-def latest_departure(history):
-    """定跡の候補がある局面で、本筋以外を指した最後の自分の手。戻り値はその手の番号。"""
+def latest_departure(history, player=None):
+    """定跡の候補がある局面で、矢印の一位以外を指した最後の自分の手。戻り値はその手の番号。"""
     usis = [item["usi"] for item in history]
     found = None
     for index, item in enumerate(history):
         if item.get("via") != "player":
             continue
+        if player is not None and item.get("side") != player:
+            continue
         candidates = read_candidates(usis[:index])
         if not candidates:
             continue
         best = {cand["usi"] for cand in candidates if cand["best"]}
+        if not best:
+            continue
         if item["usi"] not in best:
             found = index
     return found

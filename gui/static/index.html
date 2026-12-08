@@ -10,8 +10,15 @@
   <header class="topbar">
     <h1>MyShogi</h1>
     <div class="top-actions">
+      <span class="top-label">LLM解説設定</span>
       <select id="agent" aria-label="エージェント"><option>読み込み中</option></select>
       <select id="effort" aria-label="エフォート" disabled><option>なし</option></select>
+      <label class="top-label" for="strength">強さ</label>
+      <select id="strength" aria-label="強さ" title="中の定跡は最善から200点、定跡が無い読みは300点。弱はどちらも1200点。100点は歩1枚程度">
+        <option value="best">最善</option>
+        <option value="mid">中</option>
+        <option value="weak">弱</option>
+      </select>
       <button type="button" id="new">最初から</button>
     </div>
   </header>
@@ -34,11 +41,11 @@
       <div class="lesson-frame">
         <div id="lesson" class="lesson"></div>
         <div id="lesson-dock" class="lesson-dock" hidden>
+          <div id="lesson-dock-face" class="lesson-dock-face"></div>
           <form id="ask-form" class="ask-form" hidden>
-            <textarea id="ask-text" rows="2" placeholder="この解説について聞く"></textarea>
+            <textarea id="ask-text" rows="2" placeholder="この局面について聞く"></textarea>
             <button type="submit" id="ask-send">送信</button>
           </form>
-          <div id="lesson-dock-face" class="lesson-dock-face"></div>
         </div>
       </div>
     </section>
@@ -46,6 +53,10 @@
       <div class="actions">
         <aside class="side">
           <div class="notice">
+            <div id="engine-note" hidden>
+              <p id="engine-problem"></p>
+              <button type="button" id="engine-start">エンジンを起動</button>
+            </div>
             <p id="status">読み込み中</p>
             <p id="notice-text"></p>
             <button type="button" id="gate-go" hidden>そのまま続ける</button>
@@ -61,6 +72,16 @@
           <span class="switch-word is-off">分岐時</span>
           <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
           <span class="switch-word is-on">常に</span>
+        </button>
+        <button type="button" id="reply-mode" class="switch" role="switch" aria-checked="false">
+          <span class="switch-name">応手</span>
+          <span class="hint" tabindex="0">
+            <span class="hint-mark" aria-hidden="true">i</span>
+            <span class="hint-pop" role="tooltip">自動はCPUが指す。手動は相手の駒も指せる。</span>
+          </span>
+          <span class="switch-word is-off">自動</span>
+          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          <span class="switch-word is-on">手動</span>
         </button>
         <label class="book-limit" for="book-limit">
           <span class="limit-name">候補数</span>

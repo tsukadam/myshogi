@@ -54,13 +54,21 @@ const pageId = (window.crypto && typeof crypto.randomUUID === "function")
   : String(Date.now()) + Math.random().toString(16).slice(2);
 const agentEl = document.getElementById("agent");
 const effortEl = document.getElementById("effort");
+const strengthEl = document.getElementById("strength");
+const engineNote = document.getElementById("engine-note");
+const engineProblem = document.getElementById("engine-problem");
+const engineStartEl = document.getElementById("engine-start");
 let modelCatalog = [];
 let modelReady = false;
 let wantedAgent = { id: "", effort: "" };
 let agentPosting = false;
+let strength = "best";
+let strengthPosting = false;
+let enginePosting = false;
 let stopped = null;
 let bookLimit = 1;
 let bookAlways = false;
+let replyManual = false;
 let gameCursor = null;
 let pendingSave = null;
 const BOOK_COLORS = ["#d56a28", "#e2bc4e", "#6eae58"];
@@ -98,10 +106,14 @@ function reviewFrame() {
   return currentBranch() ? frameAt(currentBranch()) : null;
 }
 
+function mayMoveSide(side) {
+  return side === playerColor() || replyManual;
+}
+
 function canPlay(view) {
   if (!state || !view || holding || thinking()) return false;
   if (view.live && (state.result || {}).over) return false;
-  if (view.side !== playerColor()) return false;
+  if (!mayMoveSide(view.side)) return false;
   if (view.live) return true;
   return viewId === "base" || viewId === "ply" || !!currentBranch();
 }
@@ -299,7 +311,8 @@ function statusText() {
   }
   const mine = state.side === (state.player || "sente");
   const name = state.side === "sente" ? "先手" : "後手";
-  const who = mine ? "あなたの番（" + name + "）" : "こちらの番（" + name + "）";
+  let who = mine ? "あなたの番（" + name + "）" : "こちらの番（" + name + "）";
+  if (!mine && replyManual) who = "相手の番（" + name + "）";
   return state.inCheck ? who + "。王手" : who;
 }
 
@@ -353,20 +366,24 @@ function renderCoords() {
 function activeMarks() {
   const view = viewOf();
   const marks = (view.marks && view.marks.length) ? view.marks : guide;
-  const side = view.side || "sente";
-  return (marks || []).slice().sort((a, b) => {
-    const delta = (a.value || 0) - (b.value || 0);
-    return side === "gote" ? delta : -delta;
-  });
+  return (marks || []).slice();
 }
 
 function bookLimitLabel(value) {
   return Number(value) >= 5 ? "全部" : String(value);
 }
 
+function arrowWindow(always, manual, atFork, early, side, player) {
+  if (!always && !atFork && !early) return false;
+  if (!manual && side !== player) return false;
+  return true;
+}
+
 function shownBookMarks() {
   const earlyFork = state && state.reading && state.focus;
-  if (!bookAlways && !(viewId === "base" && state && state.stopped) && !earlyFork) return [];
+  const atFork = viewId === "base" && state && state.stopped;
+  const view = viewOf();
+  if (!arrowWindow(bookAlways, replyManual, !!atFork, !!earlyFork, view.side || "sente", playerColor())) return [];
   const marks = activeMarks();
   if (bookLimit >= 5) return marks;
   return marks.slice(0, bookLimit);
@@ -1001,8 +1018,20 @@ function paintEvals(text) {
   });
 }
 
+function viewedUsis() {
+  if (!state) return [];
+  if (viewId === "ply" && gameCursor != null) return (state.moves || []).slice(0, gameCursor).map((move) => move.usi);
+  return (state.moves || []).map((move) => move.usi);
+}
+
+function studyMatches(moves) {
+  const got = (state && state.studyMoves) || [];
+  if (!moves || got.length !== moves.length) return false;
+  return got.every((usi, index) => usi === moves[index]);
+}
+
 function commentaryWhere() {
-  if (!state || viewId === "ply") return { kind: "ply", id: "" };
+  if (!state || viewId === "ply") return { kind: "ply", id: "ply" };
   const branch = currentBranch();
   if (branch) return { kind: "branch", id: branch.id };
   const departure = state.departure;
@@ -1013,7 +1042,15 @@ function commentaryWhere() {
 
 function explainView() {
   const where = commentaryWhere();
-  if (where.kind === "ply") return { model: "", lines: [], chat: [] };
+  if (where.kind === "ply") {
+    const moves = viewedUsis();
+    const on = studyMatches(moves);
+    return {
+      model: on ? state.studyText || "" : "",
+      lines: [],
+      chat: on ? state.studyChat || [] : [],
+    };
+  }
   if (where.kind === "branch") {
     const branch = currentBranch();
     return {
@@ -1084,6 +1121,7 @@ let dockPlace = "";
 
 function essayAt(id) {
   if (!state || !id) return false;
+  if (id === "ply") return studyMatches(viewedUsis()) && !!(state.studyText || "");
   if (id === "live") return !!state.comment;
   if (id === "base") return !!(state.departure && state.departure.lessonFromModel);
   const branch = ((state.departure && state.departure.branches) || []).find((item) => item.id === id);
@@ -1099,25 +1137,23 @@ function renderDock(hasModel) {
     dockKey = key;
     if (askText) askText.value = "";
   }
-  const asking = !!(state && state.asking && state.asking === where.id);
+  const asking = !!(state && state.asking && (state.asking === where.id || (where.kind === "ply" && state.asking === "ply")));
   const busy = holding || thinking();
   let mode = "none";
   if (!state) mode = "none";
   else if (state.readingForecast) mode = "spinner";
-  else if (where.kind === "ply") mode = essayAt(dockPlace) ? "input-dim" : "none";
-  else if (!hasModel && (busy || viewWaiting())) mode = "spinner";
-  else if (hasModel && asking) mode = "input-spin";
+  else if (asking || (!hasModel && (busy || viewWaiting() || state.reading))) mode = "input-spin";
   else if (hasModel) mode = state.reading || busy ? "input-dim" : "input";
-  else if (llmReady()) mode = "button";
+  else if (llmReady()) mode = "ask";
   const forecast = forecastReady() ? `<button type="button" id="forecast">分岐予想</button>` : "";
   lessonDock.hidden = mode === "none" && !forecast;
   if (askForm) {
-    askForm.hidden = mode !== "input" && mode !== "input-spin" && mode !== "input-dim";
+    askForm.hidden = mode !== "input" && mode !== "input-spin" && mode !== "input-dim" && mode !== "ask";
     askForm.classList.toggle("is-dim", mode === "input-spin" || mode === "input-dim");
   }
   lessonFace.classList.toggle("is-cover", mode === "input-spin");
   let face = "";
-  if (mode === "button") face = `<p class="wait">${forecast}<button type="button" id="llm-ask">LLM解説</button></p>`;
+  if (mode === "ask") face = `<p class="wait">${forecast}<button type="button" id="llm-ask">LLM解説</button></p>`;
   else if (mode === "spinner" || mode === "input-spin") face = `<p class="wait"><span class="spinner"></span>読み込み中</p>`;
   else if (forecast) face = `<p class="wait">${forecast}</p>`;
   if (lessonFace.innerHTML !== face) lessonFace.innerHTML = face;
@@ -1250,6 +1286,15 @@ function branchPlayVisible() {
   return !!(stopped && !holding && branchMove());
 }
 
+function branchPlayLabel() {
+  const branch = currentBranch();
+  const move = branchMove();
+  if (!branch || !move) return "この手を指す";
+  const frame = branch.frames[Math.min((branch.fork || 0) + 1, branch.frames.length - 1)];
+  if (frame && frame.side && frame.side !== (state.player || "sente")) return "この手を指させる";
+  return "この手を指す";
+}
+
 function playBranchMove() {
   const move = branchMove();
   if (!move) return;
@@ -1264,9 +1309,9 @@ function forecastPly() {
   let ply = null;
   if (viewId === "ply" && gameCursor != null) {
     const view = timelineView(gameCursor);
-    if (view.side === player) ply = gameCursor;
+    if (mayMoveSide(view.side) || view.side === player) ply = gameCursor;
   } else if (!state.stopped) {
-    if (!(state.result || {}).over && state.side === player) ply = (state.moves || []).length;
+    if (!(state.result || {}).over && (state.side === player || replyManual)) ply = (state.moves || []).length;
   }
   if (ply == null) return null;
   if (state.stopped && state.stopped.forecast && state.stopped.ply === ply) return null;
@@ -1278,8 +1323,9 @@ function forecastReady() {
 }
 
 function llmReady() {
-  if (!state || holding || thinking() || viewWaiting() || viewId === "ply") return false;
+  if (!state || holding || thinking() || viewWaiting()) return false;
   const where = commentaryWhere();
+  if (where.kind === "ply") return !(studyMatches(viewedUsis()) && state.studyText);
   if (where.kind === "branch") return !currentBranch().fromModel;
   if (where.kind === "base") return !state.departure.lessonFromModel;
   return !state.comment;
@@ -1335,7 +1381,15 @@ function render() {
     bookModeEl.setAttribute("aria-checked", bookAlways ? "true" : "false");
   }
   continueEl.hidden = !continueVisible();
-  if (branchPlayEl) branchPlayEl.hidden = !branchPlayVisible();
+  if (branchPlayEl) {
+    branchPlayEl.hidden = !branchPlayVisible();
+    if (!branchPlayEl.hidden) branchPlayEl.textContent = branchPlayLabel();
+  }
+  const replyModeEl = document.getElementById("reply-mode");
+  if (replyModeEl) {
+    replyModeEl.classList.toggle("is-on", replyManual);
+    replyModeEl.setAttribute("aria-checked", replyManual ? "true" : "false");
+  }
   renderCoords();
   renderHands();
   renderBoard();
@@ -1411,7 +1465,7 @@ function selectSquare(sq) {
     render();
     return;
   }
-  if (side !== (state.player || "sente")) {
+  if (!mayMoveSide(side)) {
     clearSelection();
     render();
     return;
@@ -1425,7 +1479,7 @@ function selectDrop(symbol) {
   const view = viewOf();
   if (thinking() || (view.live && state.result.over)) return;
   const side = view.live ? state.side : view.side;
-  if (side !== (state.player || "sente")) return;
+  if (!mayMoveSide(side)) return;
   if (selected && selected.drop === symbol) {
     clearSelection();
     render();
@@ -1458,6 +1512,16 @@ function movesChanged(data) {
 
 function applyPrefs(data) {
   if (typeof data.bookAlways === "boolean") bookAlways = data.bookAlways;
+  if (typeof data.replyManual === "boolean") replyManual = data.replyManual;
+  if (
+    strengthEl &&
+    !strengthPosting &&
+    document.activeElement !== strengthEl &&
+    (data.strength === "best" || data.strength === "mid" || data.strength === "weak")
+  ) {
+    strength = data.strength;
+    strengthEl.value = data.strength;
+  }
   if (data.bookLimit != null && document.activeElement !== bookLimitInput) {
     bookLimit = Number(data.bookLimit);
   }
@@ -1484,6 +1548,7 @@ function absorb(data) {
     bootId = data.boot;
   }
   if (data.rev < latestRev) return;
+  showEngine(data);
   applyPrefs(data);
   applyAgentFromState(data);
   const newer = data.rev > latestRev;
@@ -1703,7 +1768,10 @@ window.addEventListener("click", (event) => {
   }
   if (target.closest("#llm-ask")) {
     if (!state || holding || thinking()) return;
-    fetchJson("/api/llm", { on: true })
+    const where = commentaryWhere();
+    const body = { on: true };
+    if (where.kind === "ply") body.ply = gameCursor;
+    fetchJson("/api/llm", body)
       .then((data) => {
         absorb(data);
       })
@@ -1824,6 +1892,16 @@ window.addEventListener("click", (event) => {
     freshEl.hidden = true;
     return;
   }
+  if (target.closest("#reply-mode")) {
+    replyManual = !replyManual;
+    render();
+    fetchJson("/api/view", { replyManual })
+      .then((data) => absorb(data))
+      .catch((err) => {
+        statusEl.textContent = err.message;
+      });
+    return;
+  }
   if (target.closest("#book-mode")) {
     bookAlways = !bookAlways;
     render();
@@ -1930,6 +2008,64 @@ function postAgent() {
     });
 }
 
+function restoreEngineButton() {
+  if (enginePosting || !engineStartEl) return;
+  engineStartEl.disabled = false;
+  engineStartEl.textContent = "エンジンを起動";
+}
+
+function showEngine(data) {
+  if (!engineNote || !engineProblem) return;
+  const engine = data && data.engine;
+  const problem = engine && !engine.ready ? engine.problem : "";
+  if (!problem) {
+    engineNote.hidden = true;
+    restoreEngineButton();
+    return;
+  }
+  engineProblem.textContent = problem;
+  engineNote.hidden = false;
+  restoreEngineButton();
+}
+
+if (engineStartEl) {
+  engineStartEl.addEventListener("click", async () => {
+    if (enginePosting) return;
+    enginePosting = true;
+    engineStartEl.disabled = true;
+    engineStartEl.textContent = "起動しています";
+    try {
+      absorb(await fetchJson("/api/engine", {}));
+    } catch (err) {
+      const text = (err && err.message) || "エンジンを起動できませんでした。定跡の外では応手できません。";
+      if (engineProblem) engineProblem.textContent = text;
+      if (engineNote) engineNote.hidden = false;
+      if (statusEl) statusEl.textContent = text;
+    } finally {
+      enginePosting = false;
+      restoreEngineButton();
+    }
+  });
+}
+if (strengthEl) {
+  strengthEl.addEventListener("change", () => {
+    const prev = strength;
+    const next = strengthEl.value;
+    if (next !== "best" && next !== "mid" && next !== "weak") return;
+    strength = next;
+    strengthPosting = true;
+    fetchJson("/api/view", { strength: next })
+      .then((data) => absorb(data))
+      .catch((err) => {
+        strength = prev;
+        strengthEl.value = prev;
+        statusEl.textContent = err.message;
+      })
+      .finally(() => {
+        strengthPosting = false;
+      });
+  });
+}
 if (agentEl) {
   agentEl.addEventListener("change", () => {
     const model = modelCatalog.find((item) => item.id === agentEl.value);
@@ -2042,6 +2178,7 @@ let askPosting = false;
 
 function chatOf(data, id) {
   if (!data) return [];
+  if (id === "ply") return studyMatches(viewedUsis()) ? data.studyChat || [] : [];
   if (id === "base") return (data.departure && data.departure.chat) || [];
   if (id && id !== "live") {
     const branch = ((data.departure && data.departure.branches) || []).find((item) => item.id === id);
@@ -2053,10 +2190,13 @@ function chatOf(data, id) {
 function submitAsk() {
   if (askPosting || !askText || !state || !askForm || askForm.classList.contains("is-dim")) return;
   const text = askText.value.trim();
-  const view = commentaryWhere().id;
+  const where = commentaryWhere();
+  const view = where.id;
   if (!text || !view) return;
+  const body = { view, text };
+  if (where.kind === "ply") body.ply = gameCursor;
   askPosting = true;
-  fetchJson("/api/ask", { view, text })
+  fetchJson("/api/ask", body)
     .then((data) => {
       absorb(data);
       if (chatOf(data, view).some((item) => item.role === "user" && item.text === text)) askText.value = "";
